@@ -152,6 +152,7 @@ export const AUDIT_GROUPS: { label: string; actions: Record<string, string> }[] 
       "user.reset_password": "Reset a password",
       "user.change_password": "Changed own password",
       "system.reset": "Reset the system for go-live",
+      "system.store_clear": "Deleted every store item",
     },
   },
 ];
