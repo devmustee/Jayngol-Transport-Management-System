@@ -3,9 +3,11 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import {
   adjustStockAction,
+  correctReceiptAction,
   receiveStockAction,
   updateStockItemAction,
 } from "@/app/actions";
+import { StockCostFields } from "@/components/forms/stock-cost-fields";
 import { ActionForm, Field, SelectField, SubmitButton, TextareaField } from "@/components/form";
 import { Badge, Card, Details, Disclosure, Empty, PageHeader } from "@/components/ui";
 import { isUuid } from "@/lib/fields";
@@ -13,6 +15,7 @@ import { formatDate, MOVEMENT_LABELS } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
 import { can } from "@/lib/permissions";
 import { formatQuantity, formatStock } from "@/lib/quantity";
+import { UNIT_CHOICES, unitMany, unitOne } from "@/lib/stock-units";
 import { requirePage } from "@/lib/session";
 import { getStockItem, isLow } from "@/services/store";
 import { helpForPage } from "@/guide";
@@ -44,12 +47,12 @@ export default async function StoreItemPage({ params }: { params: Promise<{ id: 
               ["In store", formatStock(item.quantityMilli, item.unit)],
               ["Value", formatNaira(item.valueKobo)],
               [
-                `Cost per ${item.unit}`,
+                `Cost per ${unitOne(item.unit)}`,
                 item.quantityMilli > 0
                   ? `${formatNaira(Math.round((item.valueKobo * 1000) / item.quantityMilli))} (average)`
                   : "—",
               ],
-              ["Counted in", item.wholeOnly ? `Whole ${item.unit}s` : `Part ${item.unit}s allowed, such as 1.5`],
+              ["Counted in", item.wholeOnly ? `Whole ${unitMany(item.unit)}` : `Part ${unitMany(item.unit)} allowed, such as 1.5`],
               ["Alert at or below", item.reorderLevelMilli > 0 ? formatQuantity(item.reorderLevelMilli) : "Off"],
             ]}
           />
@@ -58,13 +61,7 @@ export default async function StoreItemPage({ params }: { params: Promise<{ id: 
         {canMove ? (
           <Card title="Receive stock">
             <ActionForm action={receiveStockAction.bind(null, id)}>
-              <Field name="quantity" label={`Quantity (${item.unit}s)`} inputMode="decimal" />
-              <Field
-                name="unitCost"
-                label={`Cost per ${item.unit} (₦)`}
-                inputMode="decimal"
-                hint="For the record only. It does not change any balance or the cash book."
-              />
+              <StockCostFields unit={item.unit} />
               <Field name="note" label="Supplier or note (optional)" />
               <SubmitButton>Receive</SubmitButton>
             </ActionForm>
@@ -75,10 +72,12 @@ export default async function StoreItemPage({ params }: { params: Promise<{ id: 
           <Disclosure label="Edit item">
             <ActionForm action={updateStockItemAction.bind(null, id)}>
               <Field name="name" label="Name" defaultValue={item.name} />
-              <Field name="unit" label="Unit" defaultValue={item.unit} hint="Such as tyre, litre or piece." />
-              <SelectField name="kind" label="How it is counted" defaultValue={item.wholeOnly ? "whole" : "part"}>
-                <option value="whole">Whole units</option>
-                <option value="part">Part units allowed, such as 1.5 litres</option>
+              <SelectField name="unit" label="Unit" defaultValue={item.unit} hint="Changing the unit does not change the quantity or value.">
+                {UNIT_CHOICES.map((choice) => (
+                  <option key={choice.value} value={choice.value}>
+                    {choice.label}
+                  </option>
+                ))}
               </SelectField>
               <Field
                 name="reorderLevel"
@@ -88,8 +87,8 @@ export default async function StoreItemPage({ params }: { params: Promise<{ id: 
                 hint="0 turns the alert off."
               />
               <p className="text-sm text-muted">
-                Stock and value change only by receiving, taking out, or a count. To change the price, receive new stock at
-                the new cost.
+                Stock and value change only by receiving, taking out, a count, or correcting a receipt. A receipt entered
+                wrongly can be taken back from History, then received again.
               </p>
               <SubmitButton tone="plain">Save changes</SubmitButton>
             </ActionForm>
@@ -114,7 +113,10 @@ export default async function StoreItemPage({ params }: { params: Promise<{ id: 
               {movements.map((m) => (
                 <li key={m.id} className="flex items-start justify-between gap-3 py-2">
                   <div className="min-w-0">
-                    <div className="font-semibold">{MOVEMENT_LABELS[m.kind]}</div>
+                    <div className="font-semibold">
+                      {m.kind === "adjusted" && m.reversesId ? "Receipt corrected" : MOVEMENT_LABELS[m.kind]}
+                      {m.kind === "received" && m.corrected ? <> <Badge tone="plain">Corrected</Badge></> : null}
+                    </div>
                     <div className="text-sm text-muted">
                       {formatDate(m.businessDate)}
                       {m.workOrderId && m.tricycleCode ? (
@@ -122,6 +124,20 @@ export default async function StoreItemPage({ params }: { params: Promise<{ id: 
                       ) : null}
                     </div>
                     {m.reason ? <div className="text-sm">{m.reason}</div> : null}
+                    {canAdjust && m.kind === "received" && !m.corrected && item.quantityMilli >= m.quantityMilli ? (
+                      <div className="mt-2">
+                        <Disclosure label="Correct this receipt">
+                          <ActionForm action={correctReceiptAction.bind(null, m.id)}>
+                            <p className="text-sm text-muted">
+                              Takes back {formatStock(m.quantityMilli, item.unit)} and {formatNaira(m.costKobo)}, so you can
+                              receive it again with the right figures. The receipt stays on record.
+                            </p>
+                            <TextareaField name="reason" id={`reason-${m.id}`} label="What was wrong" />
+                            <SubmitButton tone="plain">Take back this receipt</SubmitButton>
+                          </ActionForm>
+                        </Disclosure>
+                      </div>
+                    ) : null}
                   </div>
                   <div className="shrink-0 text-right">
                     <div className="font-semibold">{m.quantityMilli > 0 ? "+" : "−"}{formatQuantity(Math.abs(m.quantityMilli))}</div>

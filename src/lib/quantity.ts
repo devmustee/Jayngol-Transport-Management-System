@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { unitMany, unitOne } from "./stock-units";
 
 /** Stock is counted in thousandths of a unit, so 1.25 litres is 1250. */
 export const MILLI = 1000;
@@ -14,8 +15,9 @@ export function parseQuantity(text: string): number | null {
 export const formatQuantity = (milli: number) =>
   (milli / MILLI).toLocaleString("en-NG", { maximumFractionDigits: 3 });
 
+/** "3 pieces", "1 litre", "1.5 litres". */
 export const formatStock = (milli: number, unit: string) =>
-  `${formatQuantity(milli)} ${unit}${milli === MILLI ? "" : "s"}`;
+  `${formatQuantity(milli)} ${Math.abs(milli) === MILLI ? unitOne(unit) : unitMany(unit)}`;
 
 export const quantityField = (label: string) =>
   z.string(`${label} is required`).transform((value, ctx) => {

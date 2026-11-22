@@ -36,6 +36,8 @@ export const REFUSALS: { says: string; topic: string }[] = [
   { says: "Someone else must confirm an offence you raised.", topic: "offences" },
   { says: "This operator already has this offence for that night.", topic: "offences" },
   { says: "There is not enough left in the store.", topic: "store" },
+  { says: "so this receipt cannot be taken back", topic: "store" },
+  { says: "Choose a unit that allows parts", topic: "store" },
   { says: "Parts can only go to a tricycle in the workshop.", topic: "store" },
   { says: "Return the parts to the store before cancelling.", topic: "workshop" },
   { says: "still have no attendance marked", topic: "meetings" },

@@ -5,6 +5,7 @@ import { takeOutItemsAction } from "@/app/actions";
 import { ActionForm, FieldError, SubmitButton } from "@/components/form";
 import { formatNaira } from "@/lib/money";
 import { formatStock, MILLI, parseQuantity } from "@/lib/quantity";
+import { unitMany } from "@/lib/stock-units";
 
 export type TakeOutJob = { id: string; code: string; detail: string };
 export type TakeOutItem = {
@@ -51,7 +52,7 @@ export function TakeOutForm({
       milli === null
         ? "Enter a number"
         : item.wholeOnly && milli % MILLI !== 0
-          ? `Enter whole ${item.unit}s`
+          ? `Enter whole ${unitMany(item.unit)}`
           : milli > item.quantityMilli
             ? `Only ${formatStock(item.quantityMilli, item.unit)} left`
             : null;
@@ -142,7 +143,7 @@ export function TakeOutForm({
                       className="block min-h-12 w-24 rounded-xl border border-line bg-card px-3 text-right text-base tabular-nums text-ink placeholder:text-muted/50 focus:border-gold focus:ring-2 focus:ring-gold/20 aria-invalid:border-danger"
                     />
                     <span className="w-12 text-sm text-muted">
-                      {item.unit}s
+                      {unitMany(item.unit)}
                     </span>
                   </div>
                 </div>

@@ -131,6 +131,7 @@ export const AUDIT_GROUPS: { label: string; actions: Record<string, string> }[] 
       "stock.issue": "Issued a part",
       "stock.return": "Returned a part to the store",
       "stock.adjust": "Adjusted stock after a count",
+      "stock.receipt_correct": "Corrected a stock receipt",
     },
   },
   {

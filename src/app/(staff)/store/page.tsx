@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { createStockItemAction } from "@/app/actions";
-import { ActionForm, Field, SelectField, SubmitButton } from "@/components/form";
+import { ActionForm, Field, SubmitButton } from "@/components/form";
+import { StockCostFields } from "@/components/forms/stock-cost-fields";
 import { Badge, Card, Disclosure, Empty, LinkButton, PageHeader } from "@/components/ui";
 import { formatNaira } from "@/lib/money";
 import { can } from "@/lib/permissions";
 import { formatStock } from "@/lib/quantity";
+import { unitOne } from "@/lib/stock-units";
 import { requirePage } from "@/lib/session";
 import { isLow, listStock } from "@/services/store";
 import { helpForPage } from "@/guide";
@@ -48,7 +50,7 @@ export default async function StorePage() {
                       <div className="text-sm text-muted">
                         {formatNaira(item.valueKobo)}
                         {item.quantityMilli > 0
-                          ? ` · ${formatNaira(Math.round((item.valueKobo * 1000) / item.quantityMilli))} a ${item.unit}`
+                          ? ` · ${formatNaira(Math.round((item.valueKobo * 1000) / item.quantityMilli))} a ${unitOne(item.unit)}`
                           : ""}
                       </div>
                     </div>
@@ -76,22 +78,14 @@ export default async function StorePage() {
           <Disclosure label="Add an item">
             <ActionForm action={createStockItemAction}>
               <Field name="name" label="Name" />
-              <Field name="unit" label="Unit" hint="Such as tyre, litre or piece." />
-              <SelectField name="kind" label="How it is counted" defaultValue="whole">
-                <option value="whole">Whole units</option>
-                <option value="part">Part units allowed, such as 1.5 litres</option>
-              </SelectField>
-              <Field name="reorderLevel" label="Alert when at or below" inputMode="decimal" defaultValue="0" />
-              <div className="grid gap-4 sm:grid-cols-2">
-                <Field
-                  name="quantity"
-                  label="Quantity in the store now"
-                  inputMode="decimal"
-                  placeholder="0"
-                  hint="Leave empty if there is none yet."
-                />
-                <Field name="unitCost" label="Cost per unit (₦)" inputMode="decimal" hint="For the record only. It does not change any balance or the cash book." />
-              </div>
+              <StockCostFields quantityLabel="Quantity in the store now" quantityHint="Leave empty if there is none yet." />
+              <Field
+                name="reorderLevel"
+                label="Alert when at or below"
+                inputMode="decimal"
+                defaultValue="0"
+                hint="0 turns the alert off."
+              />
               <SubmitButton>Add item</SubmitButton>
             </ActionForm>
           </Disclosure>

@@ -32,6 +32,8 @@ import {
   openJobsForParts,
   setReorderLevel,
   takeOutItems,
+  correctReceipt,
+  getStockItem,
   updateStockItem,
 } from "@/services/store";
 import {
@@ -514,7 +516,7 @@ describe("adding and editing store items", () => {
   const name = () => `Item ${nextSerial()}`;
 
   it("adds an item with the stock already on the shelf at its cost", async () => {
-    const item = (await createStockItem(manager, { name: name(), unit: "Litre", kind: "part", reorderLevel: "2", quantity: "12.5", unitCost: "4,650" }))!;
+    const item = (await createStockItem(manager, { name: name(), unit: "litre", reorderLevel: "2", quantity: "12.5", unitCost: "4,650" }))!;
     expect(await stock(item.id)).toMatchObject({ quantityMilli: 12_500, valueKobo: 5_812_500 });
     const [row] = await db.select().from(stockItems).where(eq(stockItems.id, item.id));
     expect(row).toMatchObject({ unit: "litre", wholeOnly: false, reorderLevelMilli: 2000 });
@@ -536,35 +538,93 @@ describe("adding and editing store items", () => {
     ).rejects.toMatchObject({ fieldErrors: { quantity: "Enter whole tyres" } });
   });
 
-  it("edits the name, unit, counting and alert, leaving stock and value alone", async () => {
+  it("edits the name, unit and alert, leaving stock and value alone", async () => {
     const item = await newItem("whole", "piece");
     await receiveStock(manager, item.id, { quantity: "3", unitCost: "1,000" });
     const newName = name();
-    await updateStockItem(assistant, item.id, { name: newName, unit: "Pack", kind: "part", reorderLevel: "1.5" });
+    await updateStockItem(assistant, item.id, { name: newName, unit: "litre", reorderLevel: "1.5" });
     const [row] = await db.select().from(stockItems).where(eq(stockItems.id, item.id));
-    expect(row).toMatchObject({ name: newName, unit: "pack", wholeOnly: false, reorderLevelMilli: 1500 });
+    expect(row).toMatchObject({ name: newName, unit: "litre", wholeOnly: false, reorderLevelMilli: 1500 });
     expect(await stock(item.id)).toMatchObject({ quantityMilli: 3000, valueKobo: 300_000 });
   });
 
-  it("refuses whole units while part of a unit is in the store, and a name already used", async () => {
+  it("takes the unit only from the list, and the unit decides whether parts are allowed", async () => {
+    for (const unit of ["500", "Litre", "pieces", ""]) {
+      await expect(createStockItem(manager, { name: name(), unit, reorderLevel: "0" })).rejects.toMatchObject({
+        fieldErrors: { unit: "Choose the unit" },
+      });
+    }
+    const bolts = (await createStockItem(manager, { name: name(), unit: "piece", kind: "part", reorderLevel: "0" }))!;
+    const [row] = await db.select().from(stockItems).where(eq(stockItems.id, bolts.id));
+    expect(row).toMatchObject({ unit: "piece", wholeOnly: true });
+    await expect(receiveStock(manager, bolts.id, { quantity: "1.5", unitCost: "100" })).rejects.toMatchObject({
+      fieldErrors: { quantity: "Enter whole pieces" },
+    });
+    await expect(db.update(stockItems).set({ unit: "500" }).where(eq(stockItems.id, bolts.id))).rejects.toThrow();
+  });
+
+  it("refuses a whole unit while part of one is in the store, and a name already used", async () => {
     const oil = await newItem("part", "litre");
     await receiveStock(manager, oil.id, { quantity: "2.5", unitCost: "4,000" });
     const [row] = await db.select().from(stockItems).where(eq(stockItems.id, oil.id));
-    await expect(updateStockItem(manager, oil.id, { name: row!.name, unit: "litre", kind: "whole", reorderLevel: "0" })).rejects.toMatchObject({
-      fieldErrors: { kind: expect.stringMatching(/2\.5 litres/) },
+    await expect(updateStockItem(manager, oil.id, { name: row!.name, unit: "piece", reorderLevel: "0" })).rejects.toMatchObject({
+      fieldErrors: { unit: expect.stringMatching(/2\.5 litres/) },
     });
     const other = await newItem();
     const [taken] = await db.select().from(stockItems).where(eq(stockItems.id, other.id));
-    await expect(updateStockItem(manager, oil.id, { name: taken!.name, unit: "litre", kind: "part", reorderLevel: "0" })).rejects.toMatchObject({
+    await expect(updateStockItem(manager, oil.id, { name: taken!.name, unit: "litre", reorderLevel: "0" })).rejects.toMatchObject({
       fieldErrors: { name: "Another item already has this name" },
     });
   });
 
   it("is for office staff only", async () => {
     const item = await newItem();
-    await expect(updateStockItem(supervisor, item.id, { name: name(), unit: "tyre", kind: "whole", reorderLevel: "0" })).rejects.toBeInstanceOf(
+    await expect(updateStockItem(supervisor, item.id, { name: name(), unit: "tyre", reorderLevel: "0" })).rejects.toBeInstanceOf(
       ForbiddenError,
     );
+  });
+});
+
+describe("correcting a stock receipt", () => {
+  const receipts = async (itemId: string) =>
+    (await getStockItem(manager, itemId))!.movements.filter((m) => m.kind === "received");
+
+  it("takes back a receipt entered wrongly, so it can be received again", async () => {
+    const pads = await newItem("whole", "piece");
+    await receiveStock(manager, pads.id, { quantity: "494", unitCost: "750,000" });
+    const [wrong] = await receipts(pads.id);
+    await expect(correctReceipt(assistant, wrong!.id, { reason: "x" })).rejects.toBeInstanceOf(ForbiddenError);
+    await correctReceipt(manager, wrong!.id, { reason: "Total typed as the cost of one" });
+    expect(await stock(pads.id)).toMatchObject({ quantityMilli: 0, valueKobo: 0 });
+    await expect(correctReceipt(manager, wrong!.id, { reason: "again" })).rejects.toThrow(/already been corrected/);
+
+    await receiveStock(manager, pads.id, { quantity: "494", unitCost: "1,500" });
+    expect(await stock(pads.id)).toMatchObject({ quantityMilli: 494_000, valueKobo: 74_100_000 });
+    const history = (await getStockItem(manager, pads.id))!.movements;
+    expect(history.find((m) => m.id === wrong!.id)).toMatchObject({ corrected: true });
+    expect(history.find((m) => m.reversesId === wrong!.id)).toMatchObject({ kind: "adjusted", quantityMilli: -494_000 });
+  });
+
+  it("refuses once some of it has been taken out, and never leaves the value below nothing", async () => {
+    const tyre = await newItem();
+    await receiveStock(manager, tyre.id, { quantity: "2", unitCost: "100,000" });
+    await receiveStock(manager, tyre.id, { quantity: "2", unitCost: "10,000" });
+    const [late, early] = await receipts(tyre.id);
+    await adjustStock(manager, tyre.id, { counted: "3", reason: "One missing" });
+    // 3 left, valued at the average: taking back the first ₦200,000 receipt leaves 1 tyre at what is left.
+    await correctReceipt(manager, early!.id, { reason: "Wrong cost" });
+    const after = await stock(tyre.id);
+    expect(after.quantityMilli).toBe(1000);
+    expect(after.valueKobo).toBeGreaterThanOrEqual(0);
+    await expect(correctReceipt(manager, late!.id, { reason: "Wrong" })).rejects.toThrow(/Only 1 tyre is left/);
+  });
+
+  it("only corrects receipts", async () => {
+    const oil = await newItem("part", "litre");
+    await receiveStock(manager, oil.id, { quantity: "4", unitCost: "4,000" });
+    await adjustStock(manager, oil.id, { counted: "3", reason: "Spilt" });
+    const count = (await getStockItem(manager, oil.id))!.movements.find((m) => m.kind === "adjusted")!;
+    await expect(correctReceipt(manager, count.id, { reason: "x" })).rejects.toThrow(/Only a receipt/);
   });
 });
 

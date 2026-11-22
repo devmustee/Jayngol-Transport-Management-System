@@ -57,6 +57,7 @@ import { recordPayment, reversePayment } from "@/services/payments";
 import { changeRuleAmount } from "@/services/rules";
 import {
   adjustStock,
+  correctReceipt,
   createStockItem,
   takeOutItems,
   receiveStock,
@@ -497,6 +498,10 @@ export async function updateStockItemAction(id: string, _: FormState, data: Form
 
 export async function adjustStockAction(id: string, _: FormState, data: FormData) {
   return perform((ctx) => adjustStock(ctx, id, values(data)), "Stock count saved.");
+}
+
+export async function correctReceiptAction(id: string, _: FormState, data: FormData) {
+  return perform((ctx) => correctReceipt(ctx, id, values(data)), "Receipt taken back. Receive it again with the right figures.");
 }
 
 /* ---------- Expenses and loans ---------- */

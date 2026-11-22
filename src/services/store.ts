@@ -7,6 +7,7 @@ import { businessDate } from "@/lib/clock";
 import { asPgError, DomainError, fieldError, parseInput, rethrowConstraint } from "@/lib/errors";
 import { idField, isUuid, nairaField, optionalNairaField, optionalText, requiredText } from "@/lib/fields";
 import { formatStock, MILLI, mulDiv, parseQuantity, quantityField } from "@/lib/quantity";
+import { STOCK_UNIT_CODES, unitAllowsParts, unitMany, unitOne } from "@/lib/stock-units";
 import { auditFrom } from "./audit";
 import { requirePermission, type Ctx } from "./context";
 import { tellIfStockFell } from "./staff-events";
@@ -52,13 +53,13 @@ async function move(
 }
 
 const requireWhole = (item: { wholeOnly: boolean; unit: string }, milli: number, field = "quantity") => {
-  if (item.wholeOnly && milli % MILLI !== 0) throw fieldError(field, `Enter whole ${item.unit}s`);
+  if (item.wholeOnly && milli % MILLI !== 0) throw fieldError(field, `Enter whole ${unitMany(item.unit)}`);
 };
 
+/** The unit comes from a fixed list, and decides whether part of one can be stored. */
 const itemSchema = z.object({
   name: requiredText("Name", 80),
-  unit: requiredText("Unit", 20),
-  kind: z.enum(["whole", "part"], "Choose how it is counted"),
+  unit: z.enum(STOCK_UNIT_CODES, "Choose the unit"),
   reorderLevel: quantityField("Reorder level"),
 });
 
@@ -75,13 +76,13 @@ const newItemSchema = itemSchema.extend({
 export async function createStockItem(ctx: Ctx, raw: unknown) {
   requirePermission(ctx, "stock.move");
   const input = parseInput(newItemSchema, raw);
-  const unit = input.unit.toLowerCase();
-  const whole = input.kind === "whole";
-  if (whole && input.reorderLevel % MILLI !== 0) throw fieldError("reorderLevel", `Enter whole ${unit}s`);
+  const unit = input.unit;
+  const whole = !unitAllowsParts(unit);
+  if (whole && input.reorderLevel % MILLI !== 0) throw fieldError("reorderLevel", `Enter whole ${unitMany(unit)}`);
   const opening = input.quantity ?? 0;
   if (opening > 0) {
-    if (whole && opening % MILLI !== 0) throw fieldError("quantity", `Enter whole ${unit}s`);
-    if (!input.unitCost) throw fieldError("unitCost", `Enter the cost per ${unit}`);
+    if (whole && opening % MILLI !== 0) throw fieldError("quantity", `Enter whole ${unitMany(unit)}`);
+    if (!input.unitCost) throw fieldError("unitCost", `Enter the cost per ${unitOne(unit)}`);
   }
   try {
     return await db.transaction(async (tx) => {
@@ -120,26 +121,26 @@ export async function createStockItem(ctx: Ctx, raw: unknown) {
 }
 
 /**
- * Changes an item's name, unit, how it is counted and its reorder alert.
- * Stock and value are not touched: those change only by receiving, taking out
- * or a count. Whole units are refused while part of a unit is in the store.
+ * Changes an item's name, unit and reorder alert. Stock and value are not
+ * touched: those change only by receiving, taking out, a count or a corrected
+ * receipt. A unit that cannot be split is refused while part of one is in the store.
  */
 export async function updateStockItem(ctx: Ctx, rawId: unknown, raw: unknown) {
   requirePermission(ctx, "stock.move");
   const itemId = parseInput(idField("item"), rawId);
   const input = parseInput(itemSchema, raw);
-  const unit = input.unit.toLowerCase();
-  const whole = input.kind === "whole";
+  const unit = input.unit;
+  const whole = !unitAllowsParts(unit);
   try {
     await db.transaction(async (tx) => {
       const { item, balance } = await lockStock(tx, itemId);
       if (whole && balance.quantityMilli % MILLI !== 0) {
         throw fieldError(
-          "kind",
-          `${formatStock(balance.quantityMilli, item.unit)} in the store is not a whole number. Keep part units, or correct the count first.`,
+          "unit",
+          `${formatStock(balance.quantityMilli, item.unit)} in the store is not a whole number. Choose a unit that allows parts, or correct the count first.`,
         );
       }
-      if (whole && input.reorderLevel % MILLI !== 0) throw fieldError("reorderLevel", `Enter whole ${unit}s`);
+      if (whole && input.reorderLevel % MILLI !== 0) throw fieldError("reorderLevel", `Enter whole ${unitMany(unit)}`);
       const after = { name: input.name, unit, wholeOnly: whole, reorderLevelMilli: input.reorderLevel };
       const before = { name: item.name, unit: item.unit, wholeOnly: item.wholeOnly, reorderLevelMilli: item.reorderLevelMilli };
       if (JSON.stringify(after) === JSON.stringify(before)) return;
@@ -403,6 +404,54 @@ export async function adjustStock(ctx: Ctx, rawId: unknown, raw: unknown) {
   });
 }
 
+const correctSchema = z.object({ reason: requiredText("Reason", 500) });
+
+/**
+ * Takes back a receipt entered by mistake, such as a wrong quantity or cost,
+ * so it can be received again correctly. The receipt stays on record with its
+ * correction beside it. Only while all of it is still in the store.
+ */
+export async function correctReceipt(ctx: Ctx, rawId: unknown, raw: unknown) {
+  requirePermission(ctx, "stock.adjust");
+  const id = parseInput(idField("receipt"), rawId);
+  const { reason } = parseInput(correctSchema, raw);
+  try {
+    await db.transaction(async (tx) => {
+      const [receipt] = await tx.select().from(stockMovements).where(eq(stockMovements.id, id));
+      if (!receipt || receipt.kind !== "received") throw new DomainError("Only a receipt of stock can be corrected.");
+      const { item, balance } = await lockStock(tx, receipt.itemId);
+      const [done] = await tx.select({ id: stockMovements.id }).from(stockMovements).where(eq(stockMovements.reversesId, id));
+      if (done) throw new DomainError("This receipt has already been corrected.");
+      if (balance.quantityMilli < receipt.quantityMilli) {
+        throw new DomainError(
+          `Only ${formatStock(balance.quantityMilli, item.unit)} is left, so this receipt cannot be taken back. Correct the stock with a count instead.`,
+        );
+      }
+      // Parts already taken out were costed at the average, so the value left
+      // may be less than this receipt added. It never goes below nothing.
+      const costKobo =
+        balance.quantityMilli === receipt.quantityMilli ? -balance.valueKobo : -Math.min(receipt.costKobo, balance.valueKobo);
+      await move(tx, ctx, {
+        itemId: receipt.itemId,
+        kind: "adjusted",
+        quantityMilli: -receipt.quantityMilli,
+        costKobo,
+        reversesId: id,
+        reason: `Receipt corrected: ${reason}`,
+      });
+      await auditFrom(ctx, tx, {
+        action: "stock.receipt_correct",
+        entityType: "stock_item",
+        entityId: receipt.itemId,
+        before: { quantity: receipt.quantityMilli, costKobo: receipt.costKobo },
+        reason,
+      });
+    });
+  } catch (error) {
+    rethrowConstraint(error, { stock_movement_reversed_once: new DomainError("This receipt has already been corrected.") });
+  }
+}
+
 const stockRows = () =>
   db
     .select({
@@ -452,6 +501,9 @@ export async function getStockItem(ctx: Ctx, id: string) {
         businessDate: stockMovements.businessDate,
         tricycleCode: tricycles.codeNumber,
         workOrderId: stockMovements.workOrderId,
+        reversesId: stockMovements.reversesId,
+        /** For a receipt: whether it has been corrected since. */
+        corrected: sql<boolean>`EXISTS (SELECT 1 FROM stock_movements c WHERE c.reverses_id = ${stockMovements.id} AND c.kind = 'adjusted')`,
       })
       .from(stockMovements)
       .leftJoin(tricycles, eq(tricycles.id, stockMovements.tricycleId))

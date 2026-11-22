@@ -809,15 +809,21 @@ export const offRoadPeriods = pgTable(
   ],
 );
 
-export const stockItems = pgTable("stock_items", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  name: text("name").notNull().unique("stock_items_name_unique"),
-  unit: text("unit").notNull(),
-  wholeOnly: boolean("whole_only").notNull().default(true),
-  /** Quantities are thousandths of a unit, so 1.25 litres is 1250. */
-  reorderLevelMilli: bigint("reorder_level_milli", { mode: "number" }).notNull().default(0),
-  createdAt: timestamp("created_at", tz).notNull().defaultNow(),
-});
+export const stockItems = pgTable(
+  "stock_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    name: text("name").notNull().unique("stock_items_name_unique"),
+    /** One of STOCK_UNITS in src/lib/stock-units.ts. */
+    unit: text("unit").notNull(),
+    /** Set from the unit: false only for units that can be split, such as litres. */
+    wholeOnly: boolean("whole_only").notNull().default(true),
+    /** Quantities are thousandths of a unit, so 1.25 litres is 1250. */
+    reorderLevelMilli: bigint("reorder_level_milli", { mode: "number" }).notNull().default(0),
+    createdAt: timestamp("created_at", tz).notNull().defaultNow(),
+  },
+  () => [check("stock_unit_known", sql`unit IN ('piece', 'litre', 'tyre', 'set', 'pair', 'metre', 'kilogram')`)],
+);
 
 /** Current stock. Always changed together with a movement, under a row lock. */
 export const stockBalances = pgTable("stock_balances", {

@@ -3,6 +3,7 @@ import type { Tx } from "@/db";
 import { operators, stockItems, users } from "@/db/schema";
 import { formatDate } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
+import { formatStock } from "@/lib/quantity";
 import type { Ctx } from "./context";
 import { notify } from "./notifications";
 
@@ -361,7 +362,7 @@ export async function tellIfStockFell(tx: Tx, ctx: Ctx, itemId: string, beforeMi
   await notify(tx, {
     kind: "stock_low",
     ...by(ctx),
-    body: `${item.name}: ${qty(afterMilli)} ${item.unit}${afterMilli === 1000 ? "" : "s"} left, reorder level ${qty(item.level)}.`,
+    body: `${item.name}: ${formatStock(afterMilli, item.unit)} left, reorder level ${qty(item.level)}.`,
     link: `/store/${itemId}`,
     entity: { type: "stock_item", id: itemId },
     dedupeKey: `stock:${itemId}:low:${ctx.clock().getTime()}`,
