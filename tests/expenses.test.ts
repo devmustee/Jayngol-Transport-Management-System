@@ -4,6 +4,7 @@ import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { expenseLines, jobRuns, loans, notifications, users, violations } from "@/db/schema";
 import { addDays } from "@/lib/clock";
+import { weekStart } from "@/lib/periods";
 import { ForbiddenError } from "@/lib/errors";
 import { issueTricycle } from "@/services/assignments";
 import { cashBook, expectedCash } from "@/services/cash-book";
@@ -18,6 +19,8 @@ import {
   REST_OF_FUNDS,
   createAdvance,
   advanceCounts,
+  expenseRange,
+  expenseTotals,
   getAdvance,
   listAdvances,
   recordExpense,
@@ -784,7 +787,7 @@ describe("expense fixes", () => {
     const gone = await recordExpense(boss, form({ spentOn: `${month}-14`, category: "office", amount: "5,000" }));
     await removeExpense(boss, gone!.id, { reason: "Entered twice" });
     const list = await listAdvances(boss, month);
-    expect(list.month).toBe(month);
+    expect(list.range).toEqual({ from: `${month}-01`, to: `${month}-15` });
     expect(list.done.map((row) => row.id)).toContain(kept!.id);
     expect(list.removed.find((row) => row.id === gone!.id)).toMatchObject({ cancelReason: "Entered twice", rejectedBy: null });
     expect(list.byCategory.find((row) => row.category === "office")!.total).toBeGreaterThanOrEqual(200_000);
@@ -802,5 +805,64 @@ describe("expense fixes", () => {
     });
     await cancelAdvance(boss, advance!.id, { reason: "Mistake", source: "owner" });
     expect(await expectedCash(db, giver.actor.userId, D)).toBe(0);
+  });
+});
+
+describe("expense totals", () => {
+  // Wednesday 9 Jan 2041; its week runs from Monday 7 Jan.
+  const TODAY = "2041-01-09";
+  const MONDAY = weekStart(TODAY);
+  const boss = () => on(manager, TODAY);
+  const form = (extra: Record<string, unknown> = {}) => ({
+    description: "Fuel",
+    category: "transport",
+    amount: "3,000",
+    spentOn: TODAY,
+    clientId: randomUUID(),
+    ...extra,
+  });
+
+  it("splits a week's total into approved, waiting and older records, leaving removed ones out", async () => {
+    const week = { from: MONDAY, to: TODAY };
+    const before = await listAdvances(boss(), week);
+    const approved = await recordExpense(boss(), form({ amount: "4,000" }));
+    const waiting = await recordExpense(on(assistant, TODAY), form({ amount: "2,500", category: "office" }));
+    const removed = await recordExpense(boss(), form({ amount: "9,000" }));
+    await removeExpense(boss(), removed!.id, { reason: "Entered twice" });
+    const older = await createAdvance(boss(), { purpose: "Workshop costs", amount: "10,000", source: "bank" });
+    await addExpenseLine(boss(), older!.id, { kind: "spent", category: "office", description: "Paper", amount: "1,500", spentOn: MONDAY });
+    // Spent the week before: it counts in the month and all time, not this week.
+    await recordExpense(boss(), form({ amount: "700", spentOn: addDays(MONDAY, -1) }));
+
+    const list = await listAdvances(boss(), week);
+    expect(list.spentKobo - before.spentKobo).toBe(800_000);
+    expect(list.approvedKobo - before.approvedKobo).toBe(400_000);
+    expect(list.waitingKobo - before.waitingKobo).toBe(250_000);
+    expect(list.olderKobo - before.olderKobo).toBe(150_000);
+    expect(list.approvedKobo + list.waitingKobo + list.olderKobo).toBe(list.spentKobo);
+    expect(list.done.map((row) => row.id)).toContain(approved!.id);
+    expect(list.submitted.map((row) => row.id)).toContain(waiting!.id);
+    expect(list.removed.map((row) => row.id)).toContain(removed!.id);
+  });
+
+  it("agrees with the expense report for this week, this month and all time", async () => {
+    const totals = await expenseTotals(boss());
+    expect(totals.week).toMatchObject({ from: MONDAY, to: TODAY });
+    expect(totals.month).toMatchObject({ from: "2041-01-01", to: TODAY });
+    for (const period of [totals.week, totals.month, totals.all]) {
+      const report = await runReport(manager, "expenses", { from: period.from, to: period.to }, "year");
+      expect(report.totals.spent).toBe(period.kobo);
+      expect((await listAdvances(boss(), { from: period.from, to: period.to })).spentKobo).toBe(period.kobo);
+    }
+    expect((await listAdvances(boss(), null)).spentKobo).toBeGreaterThanOrEqual(totals.all.kobo);
+    expect(totals.all.kobo).toBeGreaterThan(totals.month.kobo);
+  });
+
+  it("reads older month links, and never a month after this one", () => {
+    expect(expenseRange("2040-12", TODAY)).toEqual({ from: "2040-12-01", to: "2040-12-31" });
+    expect(expenseRange("2041-01", TODAY)).toEqual({ from: "2041-01-01", to: TODAY });
+    expect(expenseRange("2041-05", TODAY)).toEqual({ from: "2041-01-01", to: TODAY });
+    expect(expenseRange(undefined, TODAY)).toEqual({ from: "2041-01-01", to: TODAY });
+    expect(expenseRange(null, TODAY)).toBeNull();
   });
 });

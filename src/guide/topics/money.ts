@@ -212,6 +212,7 @@ export const MONEY_TOPICS: GuideTopic[] = [
       "A day more than a week back needs a reason, and the Owner is told.",
       "The Manager can approve it, send it back to be corrected, or reject it. A rejected expense puts the money back.",
       "An expense sent back to you can be corrected and sent again.",
+      "The top of Expenses shows what was spent this week, this month and in all. Choose a week, a month or your own dates to see what was spent then, and whether it is approved or still waiting.",
     ],
     links: [{ href: "/expenses", label: "Expenses" }],
     related: ["cash-close"],

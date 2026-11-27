@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Tx } from "@/db";
 import { expenseAdvances, expenseLines, expenseLineVoids, expenseCategory, users } from "@/db/schema";
@@ -8,6 +8,7 @@ import { dateField, idField, optionalText, positiveNairaField, requiredText } fr
 import { formatDate } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
 import { can } from "@/lib/permissions";
+import { monthStart, weekStart, type DateRange } from "@/lib/periods";
 import { photoField } from "@/lib/photo";
 import { auditFrom } from "./audit";
 import { notifyMany } from "./notifications";
@@ -689,17 +690,49 @@ export async function advanceCounts(ctx: Ctx) {
   return { toApprove: toApprove[0]?.value ?? 0, sentBack: sentBack[0]?.value ?? 0 };
 }
 
-/**
- * Everything waiting on someone, always; and for one month, what was approved,
- * what was removed or rejected, and what was spent by category.
- */
-export async function listAdvances(ctx: Ctx, month?: string) {
+/** Spent lines that count: voided lines and removed or rejected records are left out. Used everywhere spending is added up. */
+const countedLines = sql`
+  expense_lines l JOIN expense_advances a ON a.id = l.advance_id AND a.status <> 'cancelled'
+  WHERE l.kind = 'spent' AND NOT EXISTS (SELECT 1 FROM expense_line_voids v WHERE v.line_id = l.id)`;
+
+/** This week (Monday to today), this month (the 1st to today) and every expense ever, by the day spent. */
+export async function expenseTotals(ctx: Ctx) {
   requirePermission(ctx, "finance.view");
   const today = businessDate(ctx.clock());
-  const chosen = month && /^\d{4}-\d{2}$/.test(month) && month <= today.slice(0, 7) ? month : today.slice(0, 7);
-  const monthStart = `${chosen}-01`;
-  const monthEnd = addDays(`${addMonthText(chosen)}-01`, -1);
-  const inMonth = sql`${expenseAdvances.collectedOn} BETWEEN ${monthStart}::date AND ${monthEnd}::date`;
+  const week = { from: weekStart(today), to: today };
+  const month = { from: monthStart(today), to: today };
+  const [row] = (await db.execute(sql`
+    SELECT
+      COALESCE(SUM(l.amount_kobo) FILTER (WHERE l.spent_on BETWEEN ${week.from}::date AND ${week.to}::date), 0)::float8 AS week,
+      COALESCE(SUM(l.amount_kobo) FILTER (WHERE l.spent_on BETWEEN ${month.from}::date AND ${month.to}::date), 0)::float8 AS month,
+      COALESCE(SUM(l.amount_kobo), 0)::float8 AS all,
+      MIN(l.spent_on)::text AS first
+    FROM ${countedLines} AND l.spent_on <= ${today}::date
+  `)) as unknown as { week: number; month: number; all: number; first: string | null }[];
+  return {
+    week: { ...week, kobo: row?.week ?? 0 },
+    month: { ...month, kobo: row?.month ?? 0 },
+    all: { from: row?.first ?? today, to: today, kobo: row?.all ?? 0 },
+  };
+}
+
+/**
+ * Everything waiting on someone, always; and for a range of days (or all
+ * time, with no range), what was approved, removed or rejected, and what was
+ * spent by category. A record belongs to a range by the day its money was
+ * spent, the same as the total, so the lists add up to it.
+ */
+export async function listAdvances(ctx: Ctx, period?: DateRange | string | null) {
+  requirePermission(ctx, "finance.view");
+  const range = expenseRange(period, businessDate(ctx.clock()));
+  const spentIn = (column: SQL) => (range ? sql`${column} BETWEEN ${range.from}::date AND ${range.to}::date` : sql`TRUE`);
+  const spentInRange = sql`EXISTS (
+    SELECT 1 FROM expense_lines sl WHERE sl.advance_id = expense_advances.id AND sl.kind = 'spent'
+      AND NOT EXISTS (SELECT 1 FROM expense_line_voids sv WHERE sv.line_id = sl.id)
+      AND ${spentIn(sql`sl.spent_on`)})`;
+  // A removed record's lines may be voided, so its own date is used too.
+  const removedInRange = sql`(${spentIn(sql`expense_advances.collected_on`)} OR EXISTS (
+    SELECT 1 FROM expense_lines sl WHERE sl.advance_id = expense_advances.id AND sl.kind = 'spent' AND ${spentIn(sql`sl.spent_on`)}))`;
   const listed = () =>
     db
       .select({
@@ -724,34 +757,54 @@ export async function listAdvances(ctx: Ctx, month?: string) {
       .from(expenseAdvances)
       .innerJoin(users, eq(users.id, expenseAdvances.collectedBy))
       .orderBy(desc(expenseAdvances.collectedOn), desc(expenseAdvances.createdAt));
-  const [waiting, approved, removed, byCategory] = await Promise.all([
-    // Everything still waiting on someone is always listed, whatever the month.
+  const [waiting, approved, removed, byCategory, [split]] = await Promise.all([
+    // Everything still waiting on someone is always listed, whatever the range.
     listed().where(inArray(expenseAdvances.status, ["open", "submitted"])),
-    listed().where(and(eq(expenseAdvances.status, "countersigned"), inMonth)),
-    listed().where(and(eq(expenseAdvances.status, "cancelled"), inMonth)),
-    // Same rule as the report: spent lines by the day spent, voided lines and removed records left out.
+    listed().where(and(eq(expenseAdvances.status, "countersigned"), spentInRange)),
+    listed().where(and(eq(expenseAdvances.status, "cancelled"), removedInRange)),
     db.execute(sql`
-      SELECT l.category::text AS category, COALESCE(SUM(l.amount_kobo), 0)::float8 AS total FROM expense_lines l
-      JOIN expense_advances a ON a.id = l.advance_id AND a.status <> 'cancelled'
-      WHERE l.kind = 'spent' AND l.spent_on BETWEEN ${monthStart}::date AND ${monthEnd}::date
-        AND NOT EXISTS (SELECT 1 FROM expense_line_voids v WHERE v.line_id = l.id)
+      SELECT l.category::text AS category, COALESCE(SUM(l.amount_kobo), 0)::float8 AS total
+      FROM ${countedLines} AND ${spentIn(sql`l.spent_on`)}
       GROUP BY l.category ORDER BY total DESC
     `) as unknown as Promise<{ category: string | null; total: number }[]>,
+    // Where the money spent in the range sits now, so the lists can be checked against the total.
+    db.execute(sql`
+      SELECT
+        COALESCE(SUM(l.amount_kobo) FILTER (WHERE a.status = 'countersigned'), 0)::float8 AS approved,
+        COALESCE(SUM(l.amount_kobo) FILTER (WHERE a.status = 'submitted' OR (a.status = 'open' AND a.one_step)), 0)::float8 AS waiting,
+        COALESCE(SUM(l.amount_kobo) FILTER (WHERE a.status = 'open' AND NOT a.one_step), 0)::float8 AS older
+      FROM ${countedLines} AND ${spentIn(sql`l.spent_on`)}
+    `) as unknown as Promise<{ approved: number; waiting: number; older: number }[]>,
   ]);
   const open = waiting.filter((row) => row.status === "open");
   return {
-    month: chosen,
-    thisMonth: today.slice(0, 7),
+    range,
     sentBack: open.filter((row) => row.oneStep),
-    /** Older records from when funds were collected first (phase 3 clears these). */
+    /** Older records from when funds were collected first. */
     older: open.filter((row) => !row.oneStep),
     submitted: waiting.filter((row) => row.status === "submitted"),
     done: approved,
     removed,
     byCategory,
     spentKobo: byCategory.reduce((sum, row) => sum + row.total, 0),
+    /** Approved, waiting (or sent back) and older records add up to spentKobo. */
+    approvedKobo: split?.approved ?? 0,
+    waitingKobo: split?.waiting ?? 0,
+    olderKobo: split?.older ?? 0,
     canRecord: can(ctx.actor.role, "expense.record"),
   };
+}
+
+/**
+ * The days a period covers. Nothing given means this month; a "2026-10" month
+ * (from older links) means that whole month; null means all time. A month after
+ * this one is taken as this month.
+ */
+export function expenseRange(period: DateRange | string | null | undefined, today: string): DateRange | null {
+  if (period === null) return null;
+  if (typeof period === "object") return period;
+  const month = period && /^\d{4}-\d{2}$/.test(period) && period < today.slice(0, 7) ? period : today.slice(0, 7);
+  return { from: `${month}-01`, to: month === today.slice(0, 7) ? today : addDays(`${addMonthText(month)}-01`, -1) };
 }
 
 /** "2026-11" to "2026-12". */

@@ -22,11 +22,15 @@ export function RangeChips({
   range,
   today,
   keep = {},
+  first = { label: "All", params: {} },
 }: {
   href: string;
+  /** The days shown, or null when the first choice is shown. */
   range: DateRange | null;
   today: string;
   keep?: Record<string, string | undefined>;
+  /** The first chip: everything, and the address that asks for it. */
+  first?: { label: string; params: Record<string, string> };
 }) {
   const ranges = namedRanges(today);
   const chosen = range ? whichNamedRange(range, today) : null;
@@ -35,8 +39,12 @@ export function RangeChips({
     <div className="mb-4 space-y-3">
       {/* Wraps rather than scrolls, so the chosen period is always in sight on a phone. */}
       <nav aria-label="Choose the days" className="flex flex-wrap gap-2">
-        <Link href={withQuery(href, keep)} aria-current={range ? undefined : "page"} className={`${CHIP} ${range ? OFF : ON}`}>
-          All
+        <Link
+          href={withQuery(href, { ...first.params, ...keep })}
+          aria-current={range ? undefined : "page"}
+          className={`${CHIP} ${range ? OFF : ON}`}
+        >
+          {first.label}
         </Link>
         {NAMED_RANGES.map(({ key, label }) => (
           <Link

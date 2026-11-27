@@ -5,14 +5,17 @@ import { recordExpenseAction } from "@/app/actions";
 import { ActionForm, Field, SelectField, SubmitButton, TextareaField } from "@/components/form";
 import { PhotoInput } from "@/components/photo-input";
 import { SpentOnFields } from "@/components/forms/spent-on-fields";
-import { Badge, Card, Disclosure, Empty, LinkButton, PageHeader } from "@/components/ui";
+import { RangeChips } from "@/components/range-chips";
+import { Badge, Card, Disclosure, Empty, LinkButton, PageHeader, StatTile } from "@/components/ui";
+import { coverageDates } from "@/lib/cash-rhythm";
 import { addDays, businessDate } from "@/lib/clock";
 import { ADVANCE_STATUS_LABELS, EXPENSE_CATEGORY_LABELS, formatDate, queryValue } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
 import { can } from "@/lib/permissions";
+import { parseRange, whichNamedRange, type NamedRangeKey } from "@/lib/periods";
 import { requirePage } from "@/lib/session";
 import { helpForPage } from "@/guide";
-import { EXPENSE_FREE_DAYS, listAdvances } from "@/services/expenses";
+import { EXPENSE_FREE_DAYS, expenseTotals, listAdvances } from "@/services/expenses";
 
 export const metadata: Metadata = { title: "Expenses" };
 
@@ -63,21 +66,37 @@ function Advances({ rows }: { rows: Row[] }) {
   );
 }
 
-const monthLabel = (month: string) =>
-  new Date(`${month}-01T00:00:00Z`).toLocaleString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const PHRASES: Record<NamedRangeKey, string> = {
+  today: "today",
+  yesterday: "yesterday",
+  week: "this week",
+  "last-week": "last week",
+  month: "this month",
+  "last-month": "last month",
+};
 
 export default async function ExpensesPage({
   searchParams,
 }: {
-  searchParams: Promise<{ record?: string; collect?: string; month?: string }>;
+  searchParams: Promise<{ record?: string; collect?: string; month?: string; from?: string; to?: string; all?: string }>;
 }) {
   const ctx = await requirePage("finance.view");
   const query = await searchParams;
   const record = query.record === "1" || query.collect === "1";
   const today = businessDate(ctx.clock());
-  const data = await listAdvances(ctx, queryValue(query.month));
+  // All time, dates chosen, a month from an older link, or this month.
+  const allTime = queryValue(query.all) === "1";
+  const period = allTime ? null : (parseRange(query) ?? queryValue(query.month));
+  const [data, totals] = await Promise.all([listAdvances(ctx, period), expenseTotals(ctx)]);
+  const { range } = data;
+  const named = range ? whichNamedRange(range, today) : null;
+  /** "this week", "for 3 Nov 2026 to 9 Nov 2026", or null for all time. */
+  const phrase = !range ? null : named ? PHRASES[named] : `for ${coverageDates(range.from, range.to)}`;
+  /** "Spent this week", "Spent 3 Nov 2026 to 9 Nov 2026", "Spent, all time". */
+  const titled = (what: string) => (phrase ? `${what} ${phrase.replace(/^for /, "")}` : `${what}, all time`);
+  const reportRange = range ?? { from: totals.all.from, to: today };
+  const reportHref = `/reports/expenses?from=${reportRange.from}&to=${reportRange.to}&group=${range ? "week" : "month"}`;
   const managerRecords = can(ctx.actor.role, "expense.countersign");
-  const name = data.month === data.thisMonth ? "this month" : monthLabel(data.month);
   return (
     <>
       <PageHeader
@@ -86,12 +105,32 @@ export default async function ExpensesPage({
         subtitle="Money spent, taken off the company balance. Never paid back."
         back={{ href: "/money", label: "Money" }}
         action={
-          <LinkButton href="/reports/expenses" variant="secondary">
+          <LinkButton href={reportHref} variant="secondary">
             Expense report
           </LinkButton>
         }
       />
       <div className="space-y-4">
+        <section aria-label="Totals spent" className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <StatTile
+            label="This week"
+            value={formatNaira(totals.week.kobo)}
+            href={`/expenses?from=${totals.week.from}&to=${totals.week.to}`}
+            subtext={coverageDates(totals.week.from, totals.week.to)}
+          />
+          <StatTile
+            label="This month"
+            value={formatNaira(totals.month.kobo)}
+            href="/expenses"
+            subtext={coverageDates(totals.month.from, totals.month.to)}
+          />
+          <StatTile
+            label="All time"
+            value={formatNaira(totals.all.kobo)}
+            href="/expenses?all=1"
+            subtext={totals.all.kobo > 0 ? `Since ${formatDate(totals.all.from)}` : "Nothing spent yet"}
+          />
+        </section>
         {data.canRecord ? (
           <Disclosure label="Record an expense" open={record}>
             <ActionForm action={recordExpenseAction}>
@@ -123,27 +162,15 @@ export default async function ExpensesPage({
         <Card title={`Waiting for approval (${data.submitted.length})`}>
           {data.submitted.length === 0 ? <Empty>Nothing is waiting for approval.</Empty> : <Advances rows={data.submitted} />}
         </Card>
-        <section aria-labelledby="month-heading" className="space-y-3">
-          <div className="flex flex-wrap items-end justify-between gap-2">
-            <h2 id="month-heading" className="text-lg font-bold">
-              Spent {name}
-            </h2>
-            <form className="flex gap-2">
-              <input
-                type="month"
-                name="month"
-                max={data.thisMonth}
-                defaultValue={data.month}
-                aria-label="Month"
-                className="min-h-11 rounded-lg border border-line bg-card px-3"
-              />
-              <button className="min-h-11 rounded-lg border border-line bg-card px-4 font-semibold">Show</button>
-            </form>
-          </div>
+        <section aria-labelledby="period-heading" className="space-y-3">
+          <h2 id="period-heading" className="text-lg font-bold">
+            {titled("Spent")}
+          </h2>
+          <RangeChips href="/expenses" range={range} today={today} first={{ label: "All time", params: { all: "1" } }} />
           <Card subtitle="By the day the money was spent. Waiting and approved expenses count; removed and rejected ones do not.">
             <dl className="divide-y divide-line">
               {data.byCategory.length === 0 ? (
-                <div className="py-2 text-sm text-muted">Nothing spent {name}.</div>
+                <div className="py-2 text-sm text-muted">{phrase ? `Nothing spent ${phrase}.` : "Nothing spent yet."}</div>
               ) : (
                 data.byCategory.map((row) => (
                   <div key={row.category ?? "none"} className="flex justify-between gap-3 py-2 text-sm">
@@ -161,21 +188,52 @@ export default async function ExpensesPage({
                 <dd className="tabular-nums">{formatNaira(data.spentKobo)}</dd>
               </div>
             </dl>
+            {data.spentKobo > 0 ? (
+              <dl className="mt-2 space-y-1 border-t border-line pt-3 text-sm text-muted" aria-label="Where the total sits">
+                <div className="flex justify-between gap-3">
+                  <dt>Approved</dt>
+                  <dd className="tabular-nums">{formatNaira(data.approvedKobo)}</dd>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <dt>Waiting for approval or sent back</dt>
+                  <dd className="tabular-nums">{formatNaira(data.waitingKobo)}</dd>
+                </div>
+                {data.olderKobo > 0 ? (
+                  <div className="flex justify-between gap-3">
+                    <dt>
+                      <a href="#older-records" className="underline underline-offset-2 hover:text-ink">
+                        From older records still to finish
+                      </a>
+                    </dt>
+                    <dd className="tabular-nums">{formatNaira(data.olderKobo)}</dd>
+                  </div>
+                ) : null}
+              </dl>
+            ) : null}
           </Card>
-          <Card title={`Approved ${name} (${data.done.length})`}>
-            {data.done.length === 0 ? <Empty>No expense approved {name}.</Empty> : <Advances rows={data.done} />}
+          <Card title={`${titled("Approved")} (${data.done.length})`}>
+            {data.done.length === 0 ? (
+              <Empty>{phrase ? `No expense approved ${phrase}.` : "No expense approved yet."}</Empty>
+            ) : (
+              <Advances rows={data.done} />
+            )}
           </Card>
           {data.removed.length > 0 ? (
-            <Card title={`Removed or rejected ${name} (${data.removed.length})`} subtitle="The money went back on the balance.">
+            <Card
+              title={`${titled("Removed or rejected")} (${data.removed.length})`}
+              subtitle="The money went back on the balance."
+            >
               <Advances rows={data.removed} />
             </Card>
           ) : null}
         </section>
         {data.older.length > 0 ? (
-          <Card title={`Older records to finish (${data.older.length})`}>
-            <p className="mb-2 text-sm text-muted">Funds collected before expenses were recorded in one step.</p>
-            <Advances rows={data.older} />
-          </Card>
+          <div id="older-records" className="scroll-mt-24">
+            <Card title={`Older records to finish (${data.older.length})`}>
+              <p className="mb-2 text-sm text-muted">Funds collected before expenses were recorded in one step.</p>
+              <Advances rows={data.older} />
+            </Card>
+          </div>
         ) : null}
       </div>
     </>
