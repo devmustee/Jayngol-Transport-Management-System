@@ -285,10 +285,13 @@ export function SearchBar({
   options,
   allLabel = "All statuses",
   keep = {},
+  extra,
 }: {
   q?: string;
   status?: string;
   placeholder: string;
+  /** More controls sent with the search, shown before the button. */
+  extra?: ReactNode;
   /** Leave out for a search with no status choice. */
   options?: Record<string, string>;
   /** The first choice in the select, meaning no filter. */
@@ -332,6 +335,7 @@ export function SearchBar({
         ))}
       </select>
       ) : null}
+      {extra}
       <button className="inline-flex min-h-12 items-center justify-center rounded-xl bg-ink px-5 font-semibold text-sm text-paper transition-colors hover:bg-ink-soft active:scale-[0.98]">
         Search
       </button>

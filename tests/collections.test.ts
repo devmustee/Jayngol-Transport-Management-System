@@ -164,6 +164,20 @@ describe("taking unpaid balances and loan repayments", () => {
     expect((await loansToCollect()).loansOwedKobo).toBe(outstandingKobo);
   });
 
+  it("counts only the unpaid days inside a chosen week", async () => {
+    const o = await makeOperator(manager);
+    await db.insert(charges).values([
+      { type: "daily_balance", operatorId: o.id, amountKobo: 1_000_000, businessDate: "2033-01-04" },
+      { type: "daily_balance", operatorId: o.id, amountKobo: 1_000_000, businessDate: "2033-01-05" },
+      { type: "daily_balance", operatorId: o.id, amountKobo: 1_000_000, businessDate: "2033-01-12" },
+    ]);
+    const week = await listArrears(manager, { from: "2033-01-03", to: "2033-01-09" });
+    expect(week.find((row) => row.id === o.id)).toMatchObject({ days: 2, owed: 2_000_000, oldest: "2033-01-04", newest: "2033-01-05" });
+    const nextWeek = await listArrears(manager, { from: "2033-01-10", to: "2033-01-16" });
+    expect(nextWeek.find((row) => row.id === o.id)).toMatchObject({ days: 1, owed: 1_000_000 });
+    expect((await listArrears(manager, { from: "2033-01-17", to: "2033-01-23" })).find((row) => row.id === o.id)).toBeUndefined();
+  });
+
   it("counts everyone's older debts before today, so Home adds up with the week and month", async () => {
     const o = await owingOperator();
     await db.execute(sql`UPDATE operators SET status = 'left' WHERE id = ${o.operatorId}`);

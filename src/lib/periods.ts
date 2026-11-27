@@ -70,3 +70,38 @@ export function periodOf(kind: PeriodKind, today: string): Period {
     previous: { from: lastFrom, to: lastTo },
   };
 }
+
+/** The periods offered as one-tap filters, in the order they are shown. */
+export const NAMED_RANGES = [
+  { key: "today", label: "Today" },
+  { key: "yesterday", label: "Yesterday" },
+  { key: "week", label: "This week" },
+  { key: "last-week", label: "Last week" },
+  { key: "month", label: "This month" },
+  { key: "last-month", label: "Last month" },
+] as const;
+export type NamedRangeKey = (typeof NAMED_RANGES)[number]["key"];
+
+/**
+ * The dates of each named period on `today`. This week and this month run up
+ * to today, the same as the Home cards, so their links match a chip.
+ */
+export function namedRanges(today: string): Record<NamedRangeKey, DateRange> {
+  const monday = weekStart(today);
+  const lastMonth = addMonths(monthStart(today), -1);
+  return {
+    today: { from: today, to: today },
+    yesterday: { from: addDays(today, -1), to: addDays(today, -1) },
+    week: { from: monday, to: today },
+    "last-week": { from: addDays(monday, -7), to: addDays(monday, -1) },
+    month: { from: monthStart(today), to: today },
+    "last-month": { from: lastMonth, to: monthEnd(lastMonth) },
+  };
+}
+
+/** The named period with exactly these dates, or null for dates chosen by hand. */
+export function whichNamedRange(range: DateRange, today: string): NamedRangeKey | null {
+  const ranges = namedRanges(today);
+  // Today comes before This week and This month, so a Monday or the 1st is "Today".
+  return NAMED_RANGES.find(({ key }) => ranges[key].from === range.from && ranges[key].to === range.to)?.key ?? null;
+}

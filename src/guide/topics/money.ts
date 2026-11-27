@@ -309,7 +309,8 @@ export const MONEY_TOPICS: GuideTopic[] = [
     goodToKnow: [
       "If the operator pays and drops below 5 unpaid days, the sacking can no longer be confirmed.",
       "A sacked operator can appeal only after paying all their unpaid balances and late fines. The Manager then reinstates them with a tricycle in stock.",
-      "Unpaid balances shows what every operator owes.",
+      "Unpaid balances shows what every operator owes. Choose Today, a week, a month or your own dates to see only the balances owed for those days.",
+      "On Unpaid balances, choose 5 or more days to find who is close to the limit, and sort by most owed or oldest debt.",
       "The Owner is told when an operator reaches the limit.",
     ],
     links: [

@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { Eraser, Wallet } from "lucide-react";
+import { RangeChips } from "@/components/range-chips";
 import { Badge, Empty, PageHeader, SearchBar } from "@/components/ui";
+import { ARREARS_SORTS, MIN_DAYS, parseArrearsSort, parseMinDays, sortArrears } from "@/lib/arrears-sort";
 import { businessDate } from "@/lib/clock";
 import { formatDate, formatShortDate, OPERATOR_STATUS_LABELS, queryValue } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
@@ -182,23 +184,39 @@ function Group({
   );
 }
 
+const SELECT =
+  "min-h-12 flex-[1_1_9rem] cursor-pointer rounded-xl border border-line bg-card px-3.5 py-2.5 text-base text-ink transition-colors focus:border-gold";
+
 export default async function ArrearsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ from?: string; to?: string; q?: string }>;
+  searchParams: Promise<{ from?: string; to?: string; q?: string; sort?: string; min?: string }>;
 }) {
   const ctx = await requirePage("finance.view");
   const params = await searchParams;
   const range = parseRange(params);
   const q = queryValue(params.q)?.trim().slice(0, 60) ?? "";
+  const sort = parseArrearsSort(queryValue(params.sort));
+  const minDays = parseMinDays(queryValue(params.min));
   const all = await listArrears(ctx, range ?? undefined);
-  const rows = all.filter((row) => matches(row, q));
+  const narrowed = minDays !== null || q !== "";
+  const rows = sortArrears(
+    all.filter((row) => (minDays === null || row.days >= minDays) && matches(row, q)),
+    sort,
+  );
   const canCollect = can(ctx.actor.role, "payment.record");
   const canWaive = can(ctx.actor.role, "balance.waive");
   const today = businessDate(ctx.clock());
   const working = rows.filter((r) => r.status === "active");
   const gone = rows.filter((r) => r.status !== "active");
   const total = formatNaira(sumOwed(all));
+  // Each control carries the others, and the defaults stay out of the address.
+  const sortParam = sort === "days" ? undefined : sort;
+  const minParam = minDays === null ? undefined : String(minDays);
+  const dates = { from: range?.from, to: range?.to };
+  const withoutSearch = new URLSearchParams(
+    Object.entries({ ...dates, sort: sortParam }).filter((entry): entry is [string, string] => Boolean(entry[1])),
+  ).toString();
   return (
     <>
       <PageHeader
@@ -207,28 +225,45 @@ export default async function ArrearsPage({
         subtitle={range ? `${total} for ${formatDate(range.from)} to ${formatDate(range.to)}` : `Total ${total}`}
         back={{ href: "/money", label: "Money" }}
       />
+      <RangeChips href="/arrears" range={range} today={today} keep={{ q: q || undefined, sort: sortParam, min: minParam }} />
       {range ? (
-        <p className="mb-3 text-sm text-muted">
-          Only balances for these days.{" "}
-          <Link href="/arrears" className="inline-flex min-h-11 items-center font-semibold text-gold-deep underline underline-offset-2">
-            Show every unpaid balance
-          </Link>
-        </p>
+        <p className="mb-4 text-sm text-muted">Only balances owed for these days. Older unpaid days are not counted.</p>
       ) : null}
       {all.length > 0 ? (
         <SearchBar
           q={q}
           placeholder="Search name, phone, tricycle or plate"
-          keep={{ from: range?.from, to: range?.to }}
+          keep={dates}
+          extra={
+            <>
+              <select name="min" defaultValue={minParam ?? ""} aria-label="Days unpaid" className={SELECT}>
+                <option value="">Any days unpaid</option>
+                {Object.entries(MIN_DAYS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <select name="sort" defaultValue={sort} aria-label="Sort by" className={SELECT}>
+                {Object.entries(ARREARS_SORTS).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </>
+          }
         />
       ) : null}
-      {q && all.length > 0 ? (
+      {narrowed && all.length > 0 ? (
         <p className="mb-4 text-sm text-muted" aria-live="polite">
           {rows.length === 0
-            ? `No unpaid balance matches "${q}".`
+            ? q
+              ? `No unpaid balance matches "${q}".`
+              : "No operator has that many unpaid days."
             : `${rows.length} of ${all.length} operators match, owing ${formatNaira(sumOwed(rows))}.`}{" "}
           <Link
-            href={range ? `/arrears?from=${range.from}&to=${range.to}` : "/arrears"}
+            href={withoutSearch ? `/arrears?${withoutSearch}` : "/arrears"}
             className="inline-flex min-h-11 items-center font-semibold text-gold-deep underline underline-offset-2"
           >
             Clear search
