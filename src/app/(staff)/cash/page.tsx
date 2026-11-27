@@ -219,7 +219,7 @@ export default async function CashPage({
                         label={`Correct count for ${formatDate(date)} (₦)`}
                         inputMode="decimal"
                         autoComplete="off"
-                        hint="The figure that should have been saved. A count can be corrected once, until the next count."
+                        hint="All the cash that was in hand, not only that day's takings. A count can be corrected once, until the next count."
                       />
                       <TextareaField name="reason" label="Reason" />
                       <SubmitButton tone="plain">Save correction</SubmitButton>

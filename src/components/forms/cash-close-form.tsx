@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { closeCashAction } from "@/app/actions";
 import { ActionForm, Field, SubmitButton, TextareaField } from "@/components/form";
+import { farShort } from "@/lib/cash-rhythm";
 import { formatNaira, parseNairaToKobo } from "@/lib/money";
 
 /**
@@ -86,6 +87,15 @@ export function CashCloseForm({
               ? "it matches"
               : `${difference < 0 ? "short" : "over"} by ${formatNaira(Math.abs(difference))}`}
         </p>
+      ) : null}
+      {counted !== null && farShort(counted, expectedKobo) ? (
+        <div className="rounded-xl border border-danger-border bg-danger-wash p-3 text-sm text-ink" role="alert">
+          <p className="font-semibold text-danger">This is much less than the cash you should hold.</p>
+          <p className="mt-1">
+            Count all the cash in your hand now, with the money from earlier days, not only what came in today. Cash you
+            gave to the Manager or the bank must be recorded in Move money first, before you close.
+          </p>
+        </div>
       ) : null}
       <TextareaField name="explanation" label="Explanation" hint="Required if the count does not match." />
       {takeOver ? <p className="text-sm text-muted">{takeOver}</p> : null}

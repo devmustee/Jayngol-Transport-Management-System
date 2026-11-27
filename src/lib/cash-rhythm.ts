@@ -25,6 +25,17 @@ export function closeDueBy(rhythm: CloseRhythm, today: string): string {
   return today === monday ? addDays(lastSunday, -7) : lastSunday;
 }
 
+/**
+ * A count under half the cash expected. Usually only the day's takings were
+ * typed, not all the cash held, so the form warns before it is saved.
+ */
+export const farShort = (countedKobo: number, expectedKobo: number): boolean =>
+  expectedKobo > 0 && countedKobo >= 0 && countedKobo < expectedKobo / 2;
+
+/** An explanation that only says the count matches, given when it does not. */
+export const saysItMatches = (text: string): boolean =>
+  /^\s*(it\s+)?(match(es|ed)?|march|ok(ay)?|correct|balanced?|fine)[\s.!]*$/i.test(text);
+
 /** The Monday-to-Sunday week holding a date. */
 export function weekOf(date: string) {
   const from = weekStart(date);

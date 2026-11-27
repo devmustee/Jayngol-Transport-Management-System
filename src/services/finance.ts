@@ -13,7 +13,7 @@ import {
   users,
   violations,
 } from "@/db/schema";
-import { closeRhythm, coverageLabel } from "@/lib/cash-rhythm";
+import { closeRhythm, coverageLabel, saysItMatches } from "@/lib/cash-rhythm";
 import { addDays, businessDate } from "@/lib/clock";
 import { DomainError, fieldError, parseInput, rethrowConstraint } from "@/lib/errors";
 import { dateField, idField, nairaField, optionalText, requiredText } from "@/lib/fields";
@@ -336,6 +336,12 @@ export async function closeCash(ctx: Ctx, raw: unknown) {
       }
       if (countedKobo !== expectedKobo && !input.explanation) {
         throw fieldError("explanation", "Explain why the cash does not match");
+      }
+      if (countedKobo !== expectedKobo && saysItMatches(input.explanation!)) {
+        throw fieldError(
+          "explanation",
+          `The count does not match: it is ${countedKobo < expectedKobo ? "short" : "over"} by ${formatNaira(Math.abs(countedKobo - expectedKobo))}. Count all the cash you hold again, or say where the difference went`,
+        );
       }
       const at = ctx.clock();
       const [row] = await tx

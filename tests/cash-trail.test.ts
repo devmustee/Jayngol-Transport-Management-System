@@ -155,6 +155,18 @@ describe("closing cash", () => {
     expect((await cashAlerts(db, "2034-06-02")).cashNotClosed.find((r) => r.name === person.actor.name)).toBeUndefined();
   });
 
+  it("refuses an explanation that only says it matches when it does not", async () => {
+    const person = await someone();
+    const id = person.actor.userId;
+    await collect(on(person, "2034-06-03"), "10,000");
+    for (const explanation of ["Match", "matches.", "March", "ok"]) {
+      await expect(
+        closeCash(on(person, "2034-06-03", "20:00"), { custodianId: id, businessDate: "2034-06-03", counted: "2,000", explanation }),
+      ).rejects.toMatchObject({ fieldErrors: { explanation: expect.stringContaining("short by ₦8,000") } });
+    }
+    await closeCash(on(person, "2034-06-03", "20:00"), { custodianId: id, businessDate: "2034-06-03", counted: "10,000", explanation: "Match" });
+  });
+
   it("keeps old second checks unchangeable", async () => {
     await db.execute(sql`
       INSERT INTO cash_close_checks (close_id, checked_at)
