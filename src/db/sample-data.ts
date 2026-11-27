@@ -6,6 +6,11 @@
  * Sample logins use the seed Manager's password:
  *   Owner 08000001900, Assistant Manager 08000001901, Supervisors 08000001902 and 08000001903.
  * Operator portal: 08000001001 with PIN 482615.
+ *
+ * The last three days show go-live back entry: the Manager has opened back
+ * entries for them, and most operators' payments for those days are still to
+ * be entered, so Take payment lists them under "Enter an earlier day's payment
+ * late" and no fines are raised for them yet.
  */
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
@@ -16,6 +21,7 @@ import { formatNaira } from "../lib/money";
 import type { Role } from "../lib/permissions";
 import { serviceDatesBetween } from "../lib/service-cycle";
 import { issueTricycle } from "../services/assignments";
+import { openBackEntries } from "../services/back-entries";
 import type { Ctx } from "../services/context";
 import { runDailyJob } from "../services/daily-job";
 import {
@@ -50,6 +56,8 @@ const SAMPLE_DATABASE = "jayngol_sample";
 const TELLER_PHOTO = "data:image/jpeg;base64,/9j/4AAQSkZJRg==";
 const OPERATOR_PIN = "482615";
 const DAYS = 32;
+/** Back entries cover the last this many days, ending today. */
+const BACK_ENTRY_DAYS = 3;
 const PHOTO =
   "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
 
@@ -282,6 +290,12 @@ async function main() {
   for (let index = 1; index <= DAYS; index++) {
     const date = dayOf(index);
     const isToday = date === today;
+    const backEntry = index > DAYS - BACK_ENTRY_DAYS;
+    // Back entries open before tonight's run, so it fines nobody for those days.
+    if (isToday) {
+      setTime(date, "00:01");
+      await openBackEntries(manager, { fromDate: dayOf(DAYS - BACK_ENTRY_DAYS + 1), untilDate: today, stopOn: addDays(today, 7) });
+    }
     setTime(date, "00:05");
     await runDailyJob(clock);
 
@@ -388,7 +402,9 @@ async function main() {
     }
 
     // Operators pay in the evening.
-    for (const bike of bikes) {
+    for (const [position, bike] of bikes.entries()) {
+      // Two of every three operators' back-entry days are still to be entered.
+      if (backEntry && position % 3 !== 2) continue;
       const owed = await paymentContext(assistant, bike.operatorId);
       const balance = owed!.balanceOwedKobo;
       if (balance === 0) continue;
