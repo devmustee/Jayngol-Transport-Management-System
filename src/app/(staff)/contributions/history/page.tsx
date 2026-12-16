@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ChevronRight } from "lucide-react";
 import { RangeChips } from "@/components/range-chips";
 import { Badge, Card, Empty, LinkButton, PageHeader } from "@/components/ui";
-import { helpForPage } from "@/guide";
+import { helpForPage, tourForPage } from "@/guide";
 import { coverageDates } from "@/lib/cash-rhythm";
 import { businessDate } from "@/lib/clock";
 import { formatDate, queryValue } from "@/lib/format";
@@ -31,19 +31,20 @@ export default async function ContributionHistoryPage({ searchParams }: { search
     <>
       <PageHeader
         title="Contribution history"
+        tour={tourForPage(ctx.actor.role, "/contributions/history")?.id}
         help={helpForPage(ctx.actor.role, "/contributions/history")?.id}
         subtitle={range ? coverageDates(range.from, range.to) : "Every week since contributions started"}
         back={{ href: "/contributions", label: "Contributions" }}
       />
       <RangeChips href="/contributions/history" range={range} today={today} first={{ label: "All time", params: {} }} />
       <div className="space-y-4">
-        <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <dl data-tour="contribution-figures" className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Figure label="Paid" value={totals.paid!} />
           <Figure label="Still owed" value={totals.owed!} />
           <Figure label="Due" value={totals.due!} />
           <Figure label="Waived" value={totals.waived!} />
         </dl>
-        <Card title="Reports for these dates" subtitle="Each one can be downloaded or saved as PDF.">
+        <Card tour="contribution-reports" title="Reports for these dates" subtitle="Each one can be downloaded or saved as PDF.">
           <div className="flex flex-wrap gap-2">
             <LinkButton href={`/reports/contributions_by_operator?${query}`} variant="secondary">
               By operator
@@ -59,7 +60,7 @@ export default async function ContributionHistoryPage({ searchParams }: { search
         {rows.length === 0 ? (
           <Empty>No Sunday in these dates has been charged.</Empty>
         ) : (
-          <Card title={`Weeks (${rows.length})`} subtitle="Counted by the Sunday that ends the week. Money paid ahead is added when its Sunday comes. Tap a week to see who paid.">
+          <Card tour="contribution-weeks" title={`Weeks (${rows.length})`} subtitle="Counted by the Sunday that ends the week. Money paid ahead is added when its Sunday comes. Tap a week to see who paid.">
             <ul className="divide-y divide-line">
               {rows.map((row) => (
                 <li key={row.week}>

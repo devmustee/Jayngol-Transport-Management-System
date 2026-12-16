@@ -5,7 +5,7 @@ import { ActionForm, Field, SubmitButton } from "@/components/form";
 import { Card, PageHeader } from "@/components/ui";
 import { can, ROLE_LABELS } from "@/lib/permissions";
 import { requireStaffCtx } from "@/lib/session";
-import { topicsFor, tourFor } from "@/guide";
+import { topicsFor, tourFor, updatesFor } from "@/guide";
 import { Footprints } from "lucide-react";
 
 export const metadata: Metadata = { title: "Account" };
@@ -27,6 +27,7 @@ export default async function AccountPage() {
     ...(can(actor.role, "user.manage") ? [{ href: "/users", label: "Staff logins" }] : []),
     ...(can(actor.role, "audit.view") ? [{ href: "/audit", label: "Audit log" }] : []),
     ...(topicsFor(actor.role).length > 0 ? [{ href: "/guide", label: "Guide: how things work" }] : []),
+    ...(updatesFor(actor.role).length > 0 ? [{ href: "/whats-new", label: "What's new" }] : []),
     ...(can(actor.role, "guide.progress") ? [{ href: "/guide/progress", label: "Tours taken" }] : []),
   ];
   return (

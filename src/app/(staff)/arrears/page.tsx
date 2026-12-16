@@ -12,7 +12,7 @@ import { parseRange } from "@/lib/periods";
 import { formatPhone } from "@/lib/phone";
 import { requirePage } from "@/lib/session";
 import { listArrears } from "@/services/finance";
-import { helpForPage } from "@/guide";
+import { helpForPage, tourForPage } from "@/guide";
 
 export const metadata: Metadata = { title: "Unpaid balances" };
 
@@ -221,8 +221,13 @@ export default async function ArrearsPage({
     <>
       <PageHeader
         help={helpForPage(ctx.actor.role, "/arrears")?.id}
+        tour={tourForPage(ctx.actor.role, "/arrears")?.id}
         title="Unpaid balances"
-        subtitle={range ? `${total} for ${formatDate(range.from)} to ${formatDate(range.to)}` : `Total ${total}`}
+        subtitle={
+          <span data-tour="arrears-total">
+            {range ? `${total} for ${formatDate(range.from)} to ${formatDate(range.to)}` : `Total ${total}`}
+          </span>
+        }
         back={{ href: "/money", label: "Money" }}
       />
       <RangeChips href="/arrears" range={range} today={today} keep={{ q: q || undefined, sort: sortParam, min: minParam }} />
@@ -236,7 +241,7 @@ export default async function ArrearsPage({
           keep={dates}
           extra={
             <>
-              <select name="min" defaultValue={minParam ?? ""} aria-label="Days unpaid" className={SELECT}>
+              <select name="min" data-tour="arrears-days" defaultValue={minParam ?? ""} aria-label="Days unpaid" className={SELECT}>
                 <option value="">Any days unpaid</option>
                 {Object.entries(MIN_DAYS).map(([value, label]) => (
                   <option key={value} value={value}>
@@ -244,7 +249,7 @@ export default async function ArrearsPage({
                   </option>
                 ))}
               </select>
-              <select name="sort" defaultValue={sort} aria-label="Sort by" className={SELECT}>
+              <select name="sort" data-tour="arrears-sort" defaultValue={sort} aria-label="Sort by" className={SELECT}>
                 {Object.entries(ARREARS_SORTS).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}

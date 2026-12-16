@@ -38,7 +38,7 @@ export function RangeChips({
   return (
     <div className="mb-4 space-y-3">
       {/* Wraps rather than scrolls, so the chosen period is always in sight on a phone. */}
-      <nav aria-label="Choose the days" className="flex flex-wrap gap-2">
+      <nav aria-label="Choose the days" data-tour="range" className="flex flex-wrap gap-2">
         <Link
           href={withQuery(href, { ...first.params, ...keep })}
           aria-current={range ? undefined : "page"}

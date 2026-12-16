@@ -17,6 +17,7 @@ import {
   Package,
   Scale,
   ShieldAlert,
+  Sparkles,
   UserCog,
   UserRound,
   Users,
@@ -45,6 +46,7 @@ export const ICONS = {
   reports: BarChart3,
   annual: CalendarRange,
   guide: BookOpen,
+  news: Sparkles,
 } as const;
 
 export type NavItem = {
@@ -55,7 +57,18 @@ export type NavItem = {
   primary: boolean;
   /** Other pages that belong to this item, such as the Money pages that live outside /money. */
   also?: string[];
+  /** Puts a gold dot on the item. The words say what it means to a screen reader. */
+  dot?: string;
 };
+
+function NavDot({ says, className = "" }: { says: string; className?: string }) {
+  return (
+    <>
+      <span aria-hidden className={`size-2 shrink-0 rounded-full bg-gold-light ${className}`} />
+      <span className="sr-only">, {says}</span>
+    </>
+  );
+}
 
 /** Inside a menu link: pulses its icon from the tap until the page arrives. */
 function NavIcon({ icon: Icon, size, className }: { icon: (typeof ICONS)[keyof typeof ICONS]; size: number; className: string }) {
@@ -138,6 +151,7 @@ export function SideNav({ items }: { items: NavItem[] }) {
                 className={active ? "text-gold-light" : "text-paper/50"}
               />
               <span>{item.label}</span>
+              {item.dot ? <NavDot says={item.dot} className="ml-auto" /> : null}
             </Link>
           );
         })}
@@ -181,6 +195,7 @@ export function BottomNav({ items }: { items: NavItem[] }) {
     (item) => !primaryTabs.some((pt) => pt.href === item.href)
   );
 
+  const hiddenDot = secondaryItems.find((item) => item.dot)?.dot;
   const isAnySecondaryActive = secondaryItems.some((item) => isActive(item.href));
 
   // While the menu is open the page behind it stays still, and Escape closes it.
@@ -235,7 +250,7 @@ export function BottomNav({ items }: { items: NavItem[] }) {
           type="button"
           onClick={() => setMoreOpen(true)}
           aria-expanded={moreOpen}
-          aria-label="More navigation options"
+          aria-label={hiddenDot ? `More navigation options, ${hiddenDot}` : "More navigation options"}
           className={`relative flex min-h-16 short:min-h-[52px] flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors duration-150 active:scale-95 ${
             isAnySecondaryActive || moreOpen ? "text-paper" : "text-paper/55 hover:text-paper"
           }`}
@@ -246,7 +261,10 @@ export function BottomNav({ items }: { items: NavItem[] }) {
               aria-hidden
             />
           ) : null}
-          <Menu size={22} aria-hidden className={isAnySecondaryActive ? "text-gold-light" : "text-paper/50"} />
+          <span className="relative">
+            <Menu size={22} aria-hidden className={isAnySecondaryActive ? "text-gold-light" : "text-paper/50"} />
+            {hiddenDot ? <span aria-hidden className="absolute -top-0.5 -right-1.5 size-2 rounded-full bg-gold-light" /> : null}
+          </span>
           <span className="short:sr-only">More</span>
         </button>
       </nav>
@@ -303,6 +321,7 @@ export function BottomNav({ items }: { items: NavItem[] }) {
                         aria-hidden
                       />
                       <span>{item.label}</span>
+                      {item.dot ? <NavDot says={item.dot} /> : null}
                     </div>
                     <ChevronRight
                       size={18}

@@ -4,8 +4,8 @@ import { PlaceMemory } from "@/components/back-link";
 import { BottomNav, SideNav, type NavItem } from "@/components/nav";
 import { can, ROLE_LABELS } from "@/lib/permissions";
 import { topicsFor, toursFor } from "@/guide";
-import { Tours, type ClientTour } from "@/components/tour";
-import { tourProgress } from "@/services/guide-progress";
+import { Tours, type ClientTour, type HomeNews } from "@/components/tour";
+import { guideState, type UpdateState } from "@/services/guide-progress";
 import { requireStaffCtx } from "@/lib/session";
 import { NotificationBell } from "@/components/notification-bell";
 import { UrgentBanner } from "@/components/urgent-banner";
@@ -29,10 +29,17 @@ const MONEY_PAGES = [
   "/no-balance-days",
 ];
 
+/** The newest update for the card on Home, unless it has been put away. */
+function homeNews(unread: UpdateState[]): HomeNews | null {
+  const newest = unread[0];
+  if (!newest || newest.away) return null;
+  return { id: newest.id, title: newest.title, body: newest.body, page: newest.page, tour: newest.tour, unread: unread.map((update) => update.id) };
+}
+
 export default async function StaffLayout({ children }: { children: React.ReactNode }) {
   const ctx = await requireStaffCtx();
   const { actor } = ctx;
-  const [bell, urgent, progress] = await Promise.all([staffBell(ctx), latestUrgent(ctx), tourProgress(ctx)]);
+  const [bell, urgent, { progress, updates }] = await Promise.all([staffBell(ctx), latestUrgent(ctx), guideState(ctx)]);
   const hasGuide = topicsFor(actor.role).length > 0;
   const tours: ClientTour[] = toursFor(actor.role).map((tour) => ({
     id: tour.id,
@@ -89,6 +96,10 @@ export default async function StaffLayout({ children }: { children: React.ReactN
   if (hasGuide) items.push({ href: "/guide", label: "Guide", icon: "guide", primary: false });
   // The Owner has no topics of their own, but sees who has taken the tours.
   else if (can(actor.role, "guide.progress")) items.push({ href: "/guide/progress", label: "Tours taken", icon: "guide", primary: false });
+  const unread = updates.filter((update) => update.isNew);
+  if (updates.length > 0) {
+    items.push({ href: "/whats-new", label: "What's new", icon: "news", primary: false, ...(unread.length > 0 ? { dot: "new updates" } : {}) });
+  }
   items.push({ href: "/account", label: "Account", icon: "account", primary: true });
 
   const roleLabel = ROLE_LABELS[actor.role] ?? actor.role;
@@ -172,7 +183,11 @@ export default async function StaffLayout({ children }: { children: React.ReactN
       <BottomNav items={items} />
       <Suspense fallback={null}>
         <PlaceMemory />
-        <Tours tours={tours} offerWelcome={tours.some((tour) => tour.id === "welcome") && !progress.welcome} />
+        <Tours
+          tours={tours}
+          offerWelcome={tours.some((tour) => tour.id === "welcome") && !progress.welcome}
+          news={homeNews(unread)}
+        />
       </Suspense>
     </div>
   );

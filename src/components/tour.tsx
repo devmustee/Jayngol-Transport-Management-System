@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { Footprints, X } from "lucide-react";
-import { saveTourProgressAction } from "@/app/actions";
+import { Footprints, Sparkles, X, type LucideIcon } from "lucide-react";
+import { saveTourProgressAction, saveUpdatesSeenAction } from "@/app/actions";
 
 export type ClientTour = {
   id: string;
@@ -11,6 +12,9 @@ export type ClientTour = {
   page: string;
   steps: { target?: string; title: string; body: string }[];
 };
+
+/** The update shown on Home, and every update still unread. */
+export type HomeNews = { id: string; title: string; body: string; page: string; tour?: string; unread: string[] };
 
 type Rect = { top: number; left: number; width: number; height: number };
 
@@ -90,17 +94,20 @@ function placeCard(target: Rect | null, card: { width: number; height: number })
  * Runs Guide tours: `?tour=<id>` on the tour's page starts one, and the
  * welcome tour is offered once on Home until it is finished or skipped. Each
  * step lights up one marker and explains it; markers not showing are left out.
+ * Once the welcome is out of the way, Home shows the newest unread update.
  */
-export function Tours({ tours, offerWelcome }: { tours: ClientTour[]; offerWelcome: boolean }) {
+export function Tours({ tours, offerWelcome, news }: { tours: ClientTour[]; offerWelcome: boolean; news: HomeNews | null }) {
   const pathname = usePathname();
   const params = useSearchParams();
   const [run, setRun] = useState<{ tour: ClientTour; steps: ClientTour["steps"]; index: number } | null>(null);
   const [offered, setOffered] = useState(offerWelcome);
+  const [putAway, setPutAway] = useState<string | null>(null);
   const welcome = tours.find((tour) => tour.id === "welcome");
 
   const start = useCallback((tour: ClientTour) => {
     const steps = tour.steps.filter((step) => !step.target || findTarget(step.target));
-    if (steps.length > 0) setRun({ tour, steps, index: 0 });
+    // A refresh while the tour runs can bring ?tour back, which must not send the person to the first step.
+    if (steps.length > 0) setRun((now) => (now?.tour.id === tour.id ? now : { tour, steps, index: 0 }));
   }, []);
 
   const running = useRef(run);
@@ -128,44 +135,98 @@ export function Tours({ tours, offerWelcome }: { tours: ClientTour[]; offerWelco
   if (run) return <TourStepView key={run.tour.id} run={run} setRun={setRun} finish={finish} />;
   if (offered && welcome && pathname === welcome.page) {
     return (
-      <div
-        role="region"
-        aria-label="Welcome tour"
-        className="print:hidden fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom)+5rem)] z-40 mx-auto max-w-sm rounded-2xl border border-gold-light/60 bg-card p-4 shadow-xl md:inset-x-auto md:right-8 md:bottom-8"
-      >
-        <div className="flex items-start gap-3">
-          <Footprints size={22} aria-hidden className="mt-0.5 shrink-0 text-gold-deep" />
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold text-ink">New here?</p>
-            <p className="mt-0.5 text-sm text-muted">Take a one-minute look round the app.</p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setOffered(false);
-                  start(welcome);
-                }}
-                className="min-h-11 rounded-xl bg-ink px-4 font-semibold text-gold-light"
-              >
-                Start the tour
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOffered(false);
-                  void saveTourProgressAction(welcome.id, "skipped");
-                }}
-                className="min-h-11 rounded-xl border border-line px-4 font-semibold text-ink"
-              >
-                Not now
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <HomeCard label="Welcome tour" icon={Footprints} title="New here?" body="Take a one-minute look round the app.">
+        <button
+          type="button"
+          onClick={() => {
+            setOffered(false);
+            start(welcome);
+          }}
+          className={MAIN_BUTTON}
+        >
+          Start the tour
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setOffered(false);
+            void saveTourProgressAction(welcome.id, "skipped");
+          }}
+          className={PLAIN_BUTTON}
+        >
+          Not now
+        </button>
+      </HomeCard>
+    );
+  }
+  if (news && news.id !== putAway && pathname === "/dashboard") {
+    const others = news.unread.filter((id) => id !== news.id);
+    return (
+      <HomeCard label="What's new" icon={Sparkles} title={`New: ${news.title}`} body={news.body}>
+        <Link
+          href={news.tour ? `${news.page}?tour=${news.tour}` : news.page}
+          onClick={() => {
+            setPutAway(news.id);
+            void saveUpdatesSeenAction({ read: [news.id], away: others });
+          }}
+          className={MAIN_BUTTON}
+        >
+          {news.tour ? "Show me" : "Open the page"}
+        </Link>
+        {others.length > 0 ? (
+          <Link href="/whats-new" className={PLAIN_BUTTON}>
+            See all ({news.unread.length})
+          </Link>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => {
+            setPutAway(news.id);
+            void saveUpdatesSeenAction({ away: news.unread });
+          }}
+          className={PLAIN_BUTTON}
+        >
+          Not now
+        </button>
+      </HomeCard>
     );
   }
   return null;
+}
+
+const MAIN_BUTTON = "inline-flex min-h-11 items-center rounded-xl bg-ink px-3 text-sm font-semibold text-gold-light";
+const PLAIN_BUTTON = "inline-flex min-h-11 items-center rounded-xl border border-line px-3 text-sm font-semibold text-ink";
+
+/** A card in the corner of Home, above the phone's bottom bar. */
+function HomeCard({
+  label,
+  icon: Icon,
+  title,
+  body,
+  children,
+}: {
+  label: string;
+  icon: LucideIcon;
+  title: string;
+  body: string;
+  children: ReactNode;
+}) {
+  return (
+    <div
+      role="region"
+      aria-label={label}
+      className="print:hidden fixed inset-x-4 bottom-[calc(env(safe-area-inset-bottom)+5rem)] z-40 mx-auto max-w-sm rounded-2xl border border-gold-light/60 bg-card p-4 shadow-xl md:inset-x-auto md:right-8 md:bottom-8"
+    >
+      <div className="flex items-start gap-3">
+        <Icon size={22} aria-hidden className="mt-0.5 shrink-0 text-gold-deep" />
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold text-ink">{title}</p>
+          <p className="mt-0.5 text-sm text-muted">{body}</p>
+          <div className="mt-3 flex flex-wrap gap-1.5">{children}</div>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function TourStepView({

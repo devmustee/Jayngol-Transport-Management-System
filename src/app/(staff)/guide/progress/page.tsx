@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { Badge, Card, Empty, PageHeader } from "@/components/ui";
-import { formatDateTime } from "@/lib/format";
+import { formatDate, formatDateTime } from "@/lib/format";
 import { ROLE_LABELS } from "@/lib/permissions";
 import { requirePage } from "@/lib/session";
 import { tourReport } from "@/services/guide-progress";
@@ -16,13 +16,13 @@ const STATE = {
 /** For the Owner and Manager: who has taken the Guide's tours, so help can go where it is needed. */
 export default async function ToursTakenPage() {
   const ctx = await requirePage("guide.progress");
-  const { staff, tours } = await tourReport(ctx);
+  const { staff, tours, updates } = await tourReport(ctx);
 
   return (
     <>
       <PageHeader
         title="Tours taken"
-        subtitle="Which staff have finished or skipped each tour in the Guide"
+        subtitle="Which staff have taken each tour, and how many have read each update"
         back={{ href: "/guide", label: "Guide" }}
       />
       {staff.length === 0 ? (
@@ -41,6 +41,20 @@ export default async function ToursTakenPage() {
               ))}
             </ul>
           </Card>
+          {updates.length > 0 ? (
+            <Card title="Each update" subtitle="Staff who have opened What's new, or tapped Show me on Home. Only those the update is for are counted.">
+              <ul className="divide-y divide-line">
+                {updates.map((update) => (
+                  <li key={update.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1 py-2.5">
+                    <span className="font-semibold text-ink">{update.title}</span>
+                    <span className="text-sm text-muted tabular-nums">
+                      {update.read} of {update.told} read · {formatDate(update.date)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Card>
+          ) : null}
           <Card title="Each person" subtitle="Only the tours for each person's work are listed.">
             <ul className="divide-y divide-line">
               {staff.map((person) => (

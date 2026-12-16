@@ -302,7 +302,7 @@ export function SearchBar({
   const control =
     "min-h-12 rounded-xl border border-line bg-card px-3.5 py-2.5 text-base text-ink placeholder:text-muted/60 transition-colors focus:border-gold";
   return (
-    <form className="mb-5 flex flex-wrap gap-2.5" role="search">
+    <form className="mb-5 flex flex-wrap gap-2.5" role="search" data-tour="search">
       {Object.entries(keep).map(([name, value]) =>
         value ? <input key={name} type="hidden" name={name} value={value} /> : null,
       )}

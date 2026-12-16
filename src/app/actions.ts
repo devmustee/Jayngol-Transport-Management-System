@@ -30,7 +30,7 @@ import { recordDeposit, reverseDeposit } from "@/services/deposits";
 import { refundAllDue, settleDeposit, undoSettlement } from "@/services/deposit-settlements";
 import { addNonCollectionDay, closeCash, correctCashCount, removeNonCollectionDay } from "@/services/finance";
 import { markMyNoticesRead } from "@/services/notices";
-import { saveTourProgress } from "@/services/guide-progress";
+import { saveTourProgress, saveUpdatesSeen } from "@/services/guide-progress";
 import { helpForRefusal } from "@/guide";
 import { markAllRead, openNotification } from "@/services/notifications";
 import { isStaff } from "@/lib/permissions";
@@ -674,6 +674,19 @@ export async function openNotificationAction(id: string) {
   revalidatePath("/", "layout");
   // Checked again here, so a bad link saved by any route can never send someone off Jayngol.
   redirect(link && isAppLink(link) ? link : inbox);
+}
+
+/** Marks updates read, or puts them away from Home. The menu's dot follows. */
+export async function saveUpdatesSeenAction({ read = [], away = [] }: { read?: string[]; away?: string[] }) {
+  const ctx = await requireCtx();
+  try {
+    await saveUpdatesSeen(ctx, read, "done");
+    await saveUpdatesSeen(ctx, away, "skipped");
+  } catch {
+    return false;
+  }
+  revalidatePath("/", "layout");
+  return true;
 }
 
 /** Remembers a finished or skipped Guide tour. Nothing on the page waits on it. */

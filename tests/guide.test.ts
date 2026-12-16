@@ -1,10 +1,13 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
-import { helpForPage, helpForRefusal, searchTopics, topicFor, topicsFor, TOPICS, tourFor, tourForPage, tourForTopic, toursFor, TOURS } from "@/guide";
-import { rolesWith } from "@/lib/permissions";
+import { helpForPage, helpForRefusal, searchTopics, topicFor, topicsFor, TOPICS, tourFor, tourForPage, tourForTopic, toursFor, TOURS, updatesFor, UPDATES } from "@/guide";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { users } from "@/db/schema";
+import { can, rolesWith } from "@/lib/permissions";
 import { REFUSALS } from "@/guide/refusals";
-import { saveTourProgress, tourProgress, tourReport } from "@/services/guide-progress";
+import { guideState, saveTourProgress, saveUpdatesSeen, tourProgress, tourReport } from "@/services/guide-progress";
 import { makeUser } from "./helpers";
 
 const APP = join(process.cwd(), "src/app");
@@ -236,5 +239,88 @@ describe("who has taken the tours", () => {
     const { ctx: assistant } = await makeUser("assistant_manager");
     await expect(tourReport(manager)).resolves.toBeTruthy();
     await expect(tourReport(assistant)).rejects.toThrow();
+  });
+});
+
+describe("what's new", () => {
+  /** A person whose login was made at this moment. */
+  async function staffFrom(role: Parameters<typeof makeUser>[0], createdAt: string) {
+    const made = await makeUser(role);
+    await db.update(users).set({ createdAt: new Date(createdAt) }).where(eq(users.id, made.user.id));
+    return made;
+  }
+  const BEFORE = "2026-11-01T09:00:00Z";
+  const unread = async (ctx: Parameters<typeof guideState>[0]) => (await guideState(ctx)).updates.filter((u) => u.isNew).map((u) => u.id);
+
+  it("lists real updates, newest first, that everyone told can open and tour", () => {
+    expect(new Set(UPDATES.map((u) => u.id)).size).toBe(UPDATES.length);
+    expect(UPDATES.map((u) => u.date)).toEqual(UPDATES.map((u) => u.date).sort().reverse());
+    for (const update of UPDATES) {
+      expect(id(update.id), update.id).toBe(true);
+      expect(new Date(`${update.date}T00:00:00Z`).toISOString().slice(0, 10), update.id).toBe(update.date);
+      expect(isPage(update.page), `${update.id}: ${update.page}`).toBe(true);
+      expect(update.body.length, update.id).toBeLessThanOrEqual(160);
+      if (update.topic) expect(TOPICS.some((topic) => topic.id === update.topic), update.id).toBe(true);
+      const guard = readFileSync(join(APP, "(staff)", update.page, "page.tsx"), "utf8").match(/requirePage\("([^"]+)"\)/)![1]!;
+      expect(rolesWith(update.permission).length, update.id).toBeGreaterThan(0);
+      for (const role of rolesWith(update.permission)) {
+        expect(can(role, guard as never), `${update.id}: ${role} cannot open ${update.page}`).toBe(true);
+        if (update.tour) expect(tourFor(role, update.tour)?.page, `${update.id}: ${role}`).toBe(update.page);
+      }
+    }
+  });
+
+  it("tells each role only about its own work", () => {
+    const ids = (role: Parameters<typeof updatesFor>[0]) => updatesFor(role).map((u) => u.id);
+    expect(ids("supervisor")).not.toContain("waiver-history");
+    expect(ids("owner")).toContain("waiver-history");
+    expect(ids("owner")).not.toContain("low-count-warning");
+    expect(ids("assistant_manager")).toContain("low-count-warning");
+  });
+
+  it("is read by one person at a time, and putting the card away leaves it new", async () => {
+    const { ctx } = await staffFrom("manager", BEFORE);
+    const { ctx: other } = await staffFrom("manager", BEFORE);
+    const all = updatesFor("manager").map((u) => u.id);
+    expect(await unread(ctx)).toEqual(all);
+
+    await saveUpdatesSeen(ctx, all, "skipped");
+    expect(await unread(ctx)).toEqual(all);
+    expect((await guideState(ctx)).updates.every((u) => u.away)).toBe(true);
+
+    await saveUpdatesSeen(ctx, ["waiver-history"], "done");
+    await saveUpdatesSeen(ctx, ["waiver-history"], "skipped");
+    expect(await unread(ctx)).toEqual(all.filter((one) => one !== "waiver-history"));
+    expect(await unread(other)).toEqual(all);
+    await saveUpdatesSeen(ctx, [], "done");
+  });
+
+  it("is not new to a login made on the day or later, by the Lagos date", async () => {
+    const { ctx: earlier } = await staffFrom("owner", "2026-12-15T22:59:00Z");
+    const { ctx: sameDay } = await staffFrom("owner", "2026-12-15T23:01:00Z");
+    expect(await unread(earlier)).toContain("waiver-history");
+    expect(await unread(earlier)).not.toContain("unpaid-filters");
+    expect(await unread(sameDay)).not.toContain("waiver-history");
+    expect((await guideState(sameDay)).updates.map((u) => u.id)).toContain("waiver-history");
+  });
+
+  it("refuses an update that does not exist or is not the person's", async () => {
+    const { ctx } = await staffFrom("supervisor", BEFORE);
+    await expect(saveUpdatesSeen(ctx, ["waiver-history"], "done")).rejects.toThrow("not one of yours");
+    await expect(saveUpdatesSeen(ctx, ["no-such-update"], "done")).rejects.toThrow("not one of yours");
+    expect((await guideState(ctx)).progress).toEqual({});
+  });
+
+  it("counts who has read each update, over the staff it was news to", async () => {
+    const { ctx: owner } = await staffFrom("owner", BEFORE);
+    const count = async () => (await tourReport(owner)).updates.find((u) => u.id === "waiver-history")!;
+    const before = await count();
+    const { ctx: reader } = await staffFrom("manager", BEFORE);
+    const { ctx: putAway } = await staffFrom("assistant_manager", BEFORE);
+    await staffFrom("manager", "2027-06-01T09:00:00Z");
+    await staffFrom("supervisor", BEFORE);
+    await saveUpdatesSeen(reader, ["waiver-history"], "done");
+    await saveUpdatesSeen(putAway, ["waiver-history"], "skipped");
+    expect(await count()).toMatchObject({ told: before.told + 2, read: before.read + 1 });
   });
 });

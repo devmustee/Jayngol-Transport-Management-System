@@ -212,4 +212,133 @@ export const TOURS: Tour[] = [
     ],
     about: ["src/app/(staff)/payments/new/page.tsx", "src/components/forms/payment-form.tsx"],
   },
+  {
+    id: "waiver-history",
+    title: "Waiver history",
+    permission: "finance.view",
+    page: "/waivers",
+    topic: "waive-balance",
+    steps: [
+      {
+        target: "waiver-views",
+        title: "Two ways to look",
+        body: "All waivers lists each one, newest first. By operator adds them up for each person. Tap a name there for their full history.",
+      },
+      {
+        target: "range",
+        title: "Choose the days",
+        body: "Today, this week, last month, or your own dates. They go by the day the balance was waived.",
+      },
+      {
+        target: "search",
+        title: "Find one person or reason",
+        body: "Search by name, phone, tricycle or note, or show only one reason, such as illness.",
+      },
+      {
+        target: "waiver-total",
+        title: "The total",
+        body: "What was waived for the days and search you chose. Reversed waivers stay in the list but are not counted.",
+      },
+      {
+        target: "waiver-reports",
+        title: "Reports",
+        body: "Open these dates as a report, then download it as CSV or save it as PDF.",
+      },
+    ],
+    about: ["src/app/(staff)/waivers/page.tsx", "src/components/range-chips.tsx", "src/components/ui.tsx"],
+  },
+  {
+    id: "contribution-history",
+    title: "Contribution history",
+    permission: "finance.view",
+    page: "/contributions/history",
+    topic: "contributions",
+    steps: [
+      {
+        target: "range",
+        title: "Choose the days",
+        body: "All time, a named week or month, or your own dates. A week is counted by the Sunday that ends it.",
+      },
+      {
+        target: "contribution-figures",
+        title: "The figures",
+        body: "What was due in those weeks, and how much of it was paid, waived or is still owed.",
+      },
+      {
+        target: "contribution-reports",
+        title: "Reports",
+        body: "Open the same dates by operator, by week, or one line for every operator and week. Download them or save as PDF.",
+      },
+      {
+        target: "contribution-weeks",
+        title: "Each week",
+        body: "Tap a week to see who paid and who did not.",
+      },
+    ],
+    about: ["src/app/(staff)/contributions/history/page.tsx", "src/components/range-chips.tsx"],
+  },
+  {
+    id: "operator-savings",
+    title: "Operator savings",
+    permission: "finance.view",
+    page: "/deposits",
+    topic: "record-saving",
+    steps: [
+      {
+        target: "savings-held",
+        title: "Total held",
+        body: "All the savings not yet given back. It does not change with the dates or the search below.",
+      },
+      {
+        target: "savings-reports",
+        title: "Reports",
+        body: "Savings by operator, or every saving one by one, for the dates you chose. Download them or save as PDF.",
+      },
+      {
+        target: "range",
+        title: "Choose the days",
+        body: "The page opens on this month. Choose another period, all time, or your own dates.",
+      },
+      {
+        target: "search",
+        title: "Search and filter",
+        body: "Find an operator, phone, code or receipt. Show only cash, or only savings still held or given back.",
+      },
+      {
+        target: "savings-totals",
+        title: "The totals",
+        body: "These follow your dates and search. The savings themselves are listed below.",
+      },
+    ],
+    about: ["src/app/(staff)/deposits/page.tsx", "src/components/range-chips.tsx", "src/components/ui.tsx"],
+  },
+  {
+    id: "unpaid-balances",
+    title: "Unpaid balances",
+    permission: "finance.view",
+    page: "/arrears",
+    steps: [
+      {
+        target: "range",
+        title: "Choose the days",
+        body: "All shows everything owed. Choose a day, week or month to see only balances owed for those days.",
+      },
+      {
+        target: "arrears-days",
+        title: "Days unpaid",
+        body: "Show only operators with at least this many unpaid days. Then tap Search.",
+      },
+      {
+        target: "arrears-sort",
+        title: "Sort the list",
+        body: "Put the most days or the largest amount first, or choose another order. Then tap Search.",
+      },
+      {
+        target: "arrears-total",
+        title: "The total",
+        body: "What every operator owes for the days you chose. With a search, what the matching operators owe shows above the list.",
+      },
+    ],
+    about: ["src/app/(staff)/arrears/page.tsx", "src/components/range-chips.tsx"],
+  },
 ];

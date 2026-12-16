@@ -8,7 +8,7 @@ import { formatNaira } from "@/lib/money";
 import { namedRanges, parseRange, whichNamedRange, NAMED_RANGES } from "@/lib/periods";
 import { can } from "@/lib/permissions";
 import { requirePage } from "@/lib/session";
-import { helpForPage } from "@/guide";
+import { helpForPage, tourForPage } from "@/guide";
 import { firstSavingDay, listDeposits, SAVING_STATES, type SavingFilter, type SavingState } from "@/services/deposits";
 import { depositsToSettle, listSettlements, monthEnd, notSavingThisMonth } from "@/services/deposit-settlements";
 import { moneySources } from "@/services/cash-book";
@@ -65,13 +65,14 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
     <>
       <PageHeader
         title="Operator savings"
+        tour={tourForPage(ctx.actor.role, "/deposits")?.id}
         help={helpForPage(ctx.actor.role, "/deposits")?.id}
         subtitle="Saved by operators through the month and given back at the month end. It is not income."
         back={{ href: "/money", label: "Money" }}
         action={can(ctx.actor.role, "payment.record") ? <LinkButton href="/deposits/new">Record saving</LinkButton> : undefined}
       />
       <div className="space-y-4">
-        <Card>
+        <Card tour="savings-held">
           <p className="text-sm font-semibold text-muted">Total held</p>
           <p className="mt-1 text-3xl font-bold tabular-nums">{formatNaira(day.heldKobo)}</p>
           <p className="mt-1 text-sm text-muted">Savings not yet given back.</p>
@@ -157,7 +158,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
             <h2 id="saved-day" className="text-lg font-bold">
               {range ? `Saved ${when}` : "Saved, all time"}
             </h2>
-            <div className="flex flex-wrap gap-2">
+            <div data-tour="savings-reports" className="flex flex-wrap gap-2">
               <LinkButton href={`/reports/savings_by_operator?${reportDates}`} variant="secondary">
                 Report by operator
               </LinkButton>
@@ -202,7 +203,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
               </Link>
             </p>
           ) : null}
-          <Card title="Totals" subtitle="By the day the saving was taken. Reversed savings are left out of the total.">
+          <Card tour="savings-totals" title="Totals" subtitle="By the day the saving was taken. Reversed savings are left out of the total.">
             <dl className="divide-y divide-line">
               {METHOD_ORDER.map((method) => (
                 <div key={method} className="flex justify-between gap-3 py-2 text-sm">

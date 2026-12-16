@@ -12,7 +12,7 @@ import { monthStart, parseRange, weekStart } from "@/lib/periods";
 import { can } from "@/lib/permissions";
 import { requirePage } from "@/lib/session";
 import { listWaivers, WAIVER_REASON_LABELS, waiversByOperator, waiverTotals, type WaiverFilter, type WaiverReason } from "@/services/waivers";
-import { helpForPage } from "@/guide";
+import { helpForPage, tourForPage } from "@/guide";
 
 export const metadata: Metadata = { title: "Waivers" };
 
@@ -61,6 +61,7 @@ export default async function WaiversPage({ searchParams }: { searchParams: Prom
     <>
       <PageHeader
         help={helpForPage(ctx.actor.role, "/waivers")?.id}
+        tour={tourForPage(ctx.actor.role, "/waivers")?.id}
         title="Waivers"
         subtitle="Daily balances forgiven by the Manager"
         back={{ href: "/money", label: "Money" }}
@@ -86,7 +87,7 @@ export default async function WaiversPage({ searchParams }: { searchParams: Prom
           </p>
         ) : null}
 
-        <nav aria-label="View" className="flex gap-2">
+        <nav aria-label="View" data-tour="waiver-views" className="flex gap-2">
           {[
             { label: "All waivers", value: undefined },
             { label: "By operator", value: "operator" },
@@ -126,6 +127,7 @@ export default async function WaiversPage({ searchParams }: { searchParams: Prom
         </div>
 
         <Card
+          tour="waiver-total"
           title={range ? `Waived ${coverageDates(range.from, range.to)}` : "Waived, all time"}
           subtitle="By the day the Manager waived it. Reversed waivers are not counted."
         >
@@ -134,7 +136,7 @@ export default async function WaiversPage({ searchParams }: { searchParams: Prom
             {countText(totals.times, "waiver")} · {countText(totals.days, "day")}
             {totals.finesKobo > 0 ? ` · late fines of ${formatNaira(totals.finesKobo)} waived too` : ""}
           </p>
-          <div className="mt-3 flex flex-wrap gap-2">
+          <div data-tour="waiver-reports" className="mt-3 flex flex-wrap gap-2">
             <LinkButton href={`/reports/waivers_by_operator?${reportDates}`} variant="secondary">
               Report by operator
             </LinkButton>

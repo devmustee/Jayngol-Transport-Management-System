@@ -6,9 +6,10 @@ import { OPERATOR_TOPICS } from "./topics/operator";
 import { RECORDS_TOPICS } from "./topics/records";
 import { REFUSALS } from "./refusals";
 import { TOURS, type Tour, type TourStep } from "./tours";
+import { UPDATES, type Update } from "./updates";
 import { GUIDE_AREAS, type GuideArea, type GuideTopic } from "./types";
 
-export { GUIDE_AREAS, TOURS, type GuideArea, type GuideTopic, type Tour, type TourStep };
+export { GUIDE_AREAS, TOURS, type GuideArea, type GuideTopic, type Tour, type TourStep, UPDATES, type Update };
 
 export const TOPICS: GuideTopic[] = [...MONEY_TOPICS, ...FLEET_TOPICS, ...FIELD_TOPICS, ...RECORDS_TOPICS, ...OPERATOR_TOPICS];
 
@@ -59,6 +60,9 @@ export function searchTopics(role: Role, query: string) {
 
 /** The tours a role is offered. */
 export const toursFor = (role: Role) => TOURS.filter((tour) => can(role, tour.permission));
+
+/** The updates a role is told about, newest first. */
+export const updatesFor = (role: Role) => UPDATES.filter((update) => can(role, update.permission));
 
 /** One tour, if this role is offered it. */
 export function tourFor(role: Role, id: string) {
