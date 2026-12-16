@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Badge, Card, Empty, LinkButton, PageHeader } from "@/components/ui";
+import { RangeChips } from "@/components/range-chips";
+import { Badge, Card, Empty, LinkButton, PageHeader, SearchBar } from "@/components/ui";
+import { coverageDates } from "@/lib/cash-rhythm";
 import { formatDate, formatDateTime, METHOD_LABELS, OPERATOR_STATUS_LABELS, queryValue } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
+import { namedRanges, parseRange, whichNamedRange, NAMED_RANGES } from "@/lib/periods";
 import { can } from "@/lib/permissions";
 import { requirePage } from "@/lib/session";
 import { helpForPage } from "@/guide";
-import { listDeposits } from "@/services/deposits";
+import { firstSavingDay, listDeposits, SAVING_STATES, type SavingFilter, type SavingState } from "@/services/deposits";
 import { depositsToSettle, listSettlements, monthEnd, notSavingThisMonth } from "@/services/deposit-settlements";
 import { moneySources } from "@/services/cash-book";
 import { RefundAllForm } from "@/components/forms/refund-all-form";
@@ -14,22 +17,47 @@ import { businessDate } from "@/lib/clock";
 
 export const metadata: Metadata = { title: "Operator savings" };
 
-const METHOD_ORDER = ["cash", "pos", "transfer"];
+const METHOD_ORDER = ["cash", "pos", "transfer"] as const;
+const METHOD_OPTIONS = Object.fromEntries(METHOD_ORDER.map((method) => [method, METHOD_LABELS[method]!]));
+const SELECT =
+  "min-h-12 flex-[1_1_9rem] cursor-pointer rounded-xl border border-line bg-card px-3.5 py-2.5 text-base text-ink transition-colors focus:border-gold";
+
+/** The name with the code of the tricycle they hold, or last held. */
+const withCode = (name: string, code: string | null) => (code ? `${name} · ${code}` : name);
 
 export default async function DepositsPage({ searchParams }: { searchParams: Promise<Record<string, unknown>> }) {
   const ctx = await requirePage("finance.view");
   const today = businessDate(ctx.clock());
-  const requested = queryValue((await searchParams).date);
-  const date = requested && /^\d{4}-\d{2}-\d{2}$/.test(requested) && requested <= today ? requested : today;
-  const dayLabel = date === today ? "today" : formatDate(date);
+  const params = await searchParams;
+  const text = (key: string) => queryValue(params[key]);
+  // All time, dates chosen, one day from an older link, or this month.
+  const oldDay = text("date");
+  const range =
+    text("all") === "1"
+      ? null
+      : (parseRange({ from: text("from"), to: text("to") }) ??
+        parseRange({ from: oldDay, to: oldDay }) ??
+        namedRanges(today).month);
+  const named = range ? whichNamedRange(range, today) : null;
+  const namedLabel = NAMED_RANGES.find(({ key }) => key === named)?.label.toLowerCase();
+  const when = range ? (namedLabel ?? coverageDates(range.from, range.to)) : "all time";
+  const q = text("q")?.trim().slice(0, 60) ?? "";
+  const method = METHOD_ORDER.find((value) => value === text("status"));
+  const stateText = text("state");
+  const state = stateText && Object.hasOwn(SAVING_STATES, stateText) ? (stateText as SavingState) : undefined;
+  const filter: SavingFilter = { q: q || undefined, method, state };
+  const filtered = Boolean(q || method || state);
+  const dates: Record<string, string> = range ? { from: range.from, to: range.to } : { all: "1" };
   const canSettle = can(ctx.actor.role, "deposit.settle");
-  const [day, toSettle, settled, notSaving, sources] = await Promise.all([
-    listDeposits(ctx, date),
+  const [day, toSettle, settled, notSaving, sources, reportFrom] = await Promise.all([
+    listDeposits(ctx, range, filter),
     depositsToSettle(undefined, today),
     listSettlements(ctx),
     notSavingThisMonth(undefined, today),
     canSettle ? moneySources(ctx) : [],
+    range ? range.from : firstSavingDay(ctx),
   ]);
+  const reportDates = `from=${reportFrom}&to=${range?.to ?? today}`;
   const refundDay = monthEnd(today) === today;
   const month = new Date(`${today}T00:00:00Z`).toLocaleString("en-GB", { month: "long", timeZone: "UTC" });
 
@@ -63,7 +91,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
                 sources={sources}
                 rows={toSettle.map((row) => ({
                   operatorId: row.operator_id,
-                  name: row.name,
+                  name: withCode(row.name, row.code),
                   heldKobo: row.held,
                   owedKobo: row.owed,
                   workshop: row.workshop_this_month,
@@ -77,7 +105,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
               <ul className="divide-y divide-line">
                 {toSettle.map((row) => (
                   <li key={row.operator_id} className="flex min-h-12 items-center justify-between gap-3 py-2">
-                    <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{row.name}</span>
+                    <span className="min-w-0 font-semibold [overflow-wrap:anywhere]">{withCode(row.name, row.code)}</span>
                     <span className="shrink-0 font-bold tabular-nums">{formatNaira(row.held)}</span>
                   </li>
                 ))}
@@ -92,9 +120,9 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
             <p className="text-sm [overflow-wrap:anywhere]">
               {notSaving.map((row, i) => (
                 <span key={row.operator_id}>
-                  {i > 0 ? ", " : ""}
+                  {i > 0 ? "; " : ""}
                   <Link href={`/operators/${row.operator_id}`} className="hover:text-gold-deep">
-                    {row.name}
+                    {withCode(row.name, row.code)}
                   </Link>
                 </span>
               ))}
@@ -111,7 +139,7 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
                     className="flex min-h-12 items-center justify-between gap-3 py-2 hover:text-gold-deep"
                   >
                     <span className="min-w-0">
-                      <span className="block font-semibold [overflow-wrap:anywhere]">{s.operatorName}</span>
+                      <span className="block font-semibold [overflow-wrap:anywhere]">{withCode(s.operatorName, s.operatorCode)}</span>
                       <span className="text-sm text-muted">
                         {formatDate(s.businessDate)} · cleared {formatNaira(s.clearedKobo)} · given back {formatNaira(s.givenBackKobo)}
                         {s.keptKobo > 0 ? ` · damage ${formatNaira(s.keptKobo)}` : ""}
@@ -125,23 +153,56 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
           </Card>
         ) : null}
         <section aria-labelledby="saved-day" className="space-y-3">
-          <div className="flex flex-wrap items-end justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 id="saved-day" className="text-lg font-bold">
-              Saved {dayLabel}
+              {range ? `Saved ${when}` : "Saved, all time"}
             </h2>
-            <form className="flex gap-2">
-              <input
-                type="date"
-                name="date"
-                max={today}
-                defaultValue={date}
-                aria-label="Date"
-                className="min-h-11 rounded-lg border border-line bg-card px-3"
-              />
-              <button className="min-h-11 rounded-lg border border-line bg-card px-4 font-semibold">Show</button>
-            </form>
+            <div className="flex flex-wrap gap-2">
+              <LinkButton href={`/reports/savings_by_operator?${reportDates}`} variant="secondary">
+                Report by operator
+              </LinkButton>
+              <LinkButton href={`/reports/savings_history?${reportDates}`} variant="secondary">
+                Savings history
+              </LinkButton>
+            </div>
           </div>
-          <Card subtitle="Savings taken on this day, as they reach the cash and the bank. Reversed savings are left out.">
+          <RangeChips
+            href="/deposits"
+            range={range}
+            today={today}
+            first={{ label: "All time", params: { all: "1" } }}
+            keep={{ q: q || undefined, status: method, state }}
+          />
+          <SearchBar
+            q={q}
+            status={method}
+            placeholder="Search operator, phone, code or receipt"
+            options={METHOD_OPTIONS}
+            allLabel="All methods"
+            keep={dates}
+            extra={
+              <select name="state" defaultValue={state ?? ""} aria-label="Held or given back" className={SELECT}>
+                <option value="">Held or given back</option>
+                {Object.entries(SAVING_STATES).map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          {filtered ? (
+            <p className="text-sm text-muted" aria-live="polite">
+              The total and list show only savings that match.{" "}
+              <Link
+                href={`/deposits?${new URLSearchParams(dates)}`}
+                className="inline-flex min-h-11 items-center font-semibold text-gold-deep underline underline-offset-2"
+              >
+                Clear search
+              </Link>
+            </p>
+          ) : null}
+          <Card title="Totals" subtitle="By the day the saving was taken. Reversed savings are left out of the total.">
             <dl className="divide-y divide-line">
               {METHOD_ORDER.map((method) => (
                 <div key={method} className="flex justify-between gap-3 py-2 text-sm">
@@ -165,16 +226,16 @@ export default async function DepositsPage({ searchParams }: { searchParams: Pro
               ) : null}
             </dl>
           </Card>
-          {day.truncated ? <p className="text-sm text-muted">Showing the latest 200 savings of this day. The totals cover those shown.</p> : null}
+          {day.truncated ? <p className="text-sm text-muted">Showing the latest 200 savings. The totals cover all of them; the Savings history report lists every one.</p> : null}
           {day.items.length === 0 ? (
-            <Empty>No savings recorded {dayLabel}.</Empty>
+            <Empty>{filtered ? "No saving matches." : range ? `No savings recorded ${namedLabel ?? `for ${when}`}.` : "No savings recorded yet."}</Empty>
           ) : (
             <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-card">
               {day.items.map((deposit) => (
                 <li key={deposit.id}>
                   <Link href={`/deposits/${deposit.id}`} className="flex min-h-14 items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-gold-wash">
                     <div className="min-w-0">
-                      <div className="font-bold leading-snug [overflow-wrap:anywhere]">{deposit.operatorName}</div>
+                      <div className="font-bold leading-snug [overflow-wrap:anywhere]">{withCode(deposit.operatorName, deposit.operatorCode)}</div>
                       <div className="text-sm text-muted">
                         {deposit.receiptNumber} · {METHOD_LABELS[deposit.method]} · {formatDateTime(deposit.receivedAt)}
                       </div>

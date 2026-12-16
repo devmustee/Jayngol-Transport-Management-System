@@ -28,6 +28,7 @@ import { requirePermission, type Ctx } from "./context";
 import { applyContributionCredit } from "./contributions";
 import { allocate, applyCredit, openCharges, syncLoanStatus, voidCharge, type OpenCharge } from "./ledger";
 import { notifyOperators } from "./notices";
+import { operatorCode } from "./operator-code";
 import { notifyMany } from "./notifications";
 
 /** The owner is told when more than this is given back at once, as with large expenses. */
@@ -482,7 +483,7 @@ export async function depositsToSettle(exec: Executor = db, today = businessDate
       WHERE NOT EXISTS (SELECT 1 FROM operator_deposit_reversals r WHERE r.deposit_id = d.id)
         AND NOT EXISTS (SELECT 1 FROM deposit_settlement_items i WHERE i.deposit_id = d.id)
     )
-    SELECT o.id AS operator_id, o.name, o.status::text AS status,
+    SELECT o.id AS operator_id, o.name, ${operatorCode(sql`o.id`)} AS code, o.status::text AS status,
            SUM(h.amount_kobo)::float8 AS held, MIN(h.business_date)::text AS since,
            EXISTS (SELECT 1 FROM assignments a WHERE a.operator_id = o.id AND a.returned_on IS NULL) AS has_tricycle,
            EXISTS (SELECT 1 FROM work_orders w JOIN assignments a ON a.tricycle_id = w.tricycle_id AND a.returned_on IS NULL
@@ -503,6 +504,7 @@ export async function depositsToSettle(exec: Executor = db, today = businessDate
   `)) as unknown as {
     operator_id: string;
     name: string;
+    code: string | null;
     status: string;
     held: number;
     since: string;
@@ -515,7 +517,7 @@ export async function depositsToSettle(exec: Executor = db, today = businessDate
 /** Working operators with a tricycle who have saved nothing since the 1st. A reminder only. */
 export async function notSavingThisMonth(exec: Executor = db, today = businessDate(new Date())) {
   return (await exec.execute(sql`
-    SELECT o.id AS operator_id, o.name FROM operators o
+    SELECT o.id AS operator_id, o.name, ${operatorCode(sql`o.id`)} AS code FROM operators o
     WHERE o.status = 'active'
       AND EXISTS (SELECT 1 FROM assignments a WHERE a.operator_id = o.id AND a.returned_on IS NULL)
       AND NOT EXISTS (
@@ -523,7 +525,7 @@ export async function notSavingThisMonth(exec: Executor = db, today = businessDa
         WHERE d.operator_id = o.id AND d.business_date >= ${monthStart(today)}::date
           AND NOT EXISTS (SELECT 1 FROM operator_deposit_reversals r WHERE r.deposit_id = d.id))
     ORDER BY o.name
-  `)) as unknown as { operator_id: string; name: string }[];
+  `)) as unknown as { operator_id: string; name: string; code: string | null }[];
 }
 
 /** Settlements still standing, newest first, for the deposits page. */
@@ -534,6 +536,7 @@ export async function listSettlements(ctx: Ctx) {
       id: depositSettlements.id,
       operatorId: depositSettlements.operatorId,
       operatorName: operators.name,
+      operatorCode: operatorCode(sql`operators.id`),
       heldKobo: depositSettlements.heldKobo,
       clearedKobo: depositSettlements.clearedKobo,
       givenBackKobo: depositSettlements.givenBackKobo,

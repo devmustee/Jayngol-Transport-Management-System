@@ -1,7 +1,8 @@
 import { sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
-import { EXPENSE_CATEGORY_LABELS, LOAN_STATUS_LABELS } from "@/lib/format";
+import { EXPENSE_CATEGORY_LABELS, LOAN_STATUS_LABELS, METHOD_LABELS } from "@/lib/format";
 import { requirePermission, type Ctx } from "./context";
+import { operatorWithCode } from "./operator-code";
 
 export type Column = {
   key: string;
@@ -48,6 +49,33 @@ type Report = {
 };
 
 const between = (column: SQL, { from, to }: Range) => sql`${column} BETWEEN ${from}::date AND ${to}::date`;
+
+/**
+ * Each operator's contribution weeks that end inside the dates. A waived week
+ * is kept apart and is never due, the same as on the Contributions page.
+ */
+const contributionWeeksCte = (range: Range) => sql`
+  weeks AS (
+    SELECT cw.operator_id, cw.week_ending, v.charge_id IS NOT NULL AS waived, c.amount_kobo AS charged,
+      COALESCE(vc.amount_kobo, 0) AS due,
+      CASE WHEN vc.id IS NULL THEN 0 ELSE COALESCE(paid.total, 0) END AS paid, paid.last_day
+    FROM contribution_weeks cw
+    JOIN charges c ON c.id = cw.charge_id
+    LEFT JOIN valid_charges vc ON vc.id = cw.charge_id
+    LEFT JOIN charge_voids v ON v.charge_id = cw.charge_id
+    LEFT JOIN LATERAL (
+      SELECT SUM(e.amount_kobo) AS total, MAX(p.business_date)::text AS last_day
+      FROM effective_allocations e JOIN payments p ON p.id = e.payment_id WHERE e.charge_id = cw.charge_id
+    ) paid ON true
+    WHERE ${between(sql`cw.week_ending`, range)}
+  )`;
+
+const CONTRIBUTION_FIGURES: Column[] = [
+  { key: "due", label: "Due", kind: "naira", total: true },
+  { key: "paid", label: "Paid", kind: "naira", total: true },
+  { key: "owed", label: "Owed", kind: "naira", total: true },
+  { key: "waived", label: "Waived", kind: "naira", total: true },
+];
 
 const COLLECTION_FIGURES: Column[] = [
   { key: "due", label: "Balances due", kind: "naira", total: true },
@@ -151,7 +179,7 @@ export const REPORTS = {
           c.amount_kobo - COALESCE((SELECT SUM(e.amount_kobo) FROM effective_allocations e WHERE e.charge_id = c.id), 0) AS owed
         FROM valid_charges c WHERE c.type = 'daily_balance'
       )
-      SELECT o.name, o.status::text AS status, COUNT(*)::int AS days, MIN(open.business_date)::text AS oldest, SUM(open.owed)::float8 AS owed
+      SELECT ${operatorWithCode} AS name, o.status::text AS status, COUNT(*)::int AS days, MIN(open.business_date)::text AS oldest, SUM(open.owed)::float8 AS owed
       FROM open JOIN operators o ON o.id = open.operator_id
       WHERE open.owed > 0 GROUP BY o.id ORDER BY days DESC, o.name`,
   },
@@ -207,7 +235,7 @@ export const REPORTS = {
       { key: "fines", label: "Fines", kind: "naira", total: true },
     ],
     query: (range) => sql`
-      SELECT o.name, COUNT(*)::int AS confirmed, SUM(v.amount_kobo)::float8 AS fines
+      SELECT ${operatorWithCode} AS name, COUNT(*)::int AS confirmed, SUM(v.amount_kobo)::float8 AS fines
       FROM violations v JOIN operators o ON o.id = v.operator_id
       WHERE v.status = 'confirmed' AND ${between(sql`v.occurred_on`, range)}
       GROUP BY o.id ORDER BY confirmed DESC, o.name`,
@@ -317,10 +345,132 @@ export const REPORTS = {
     ],
     query: () => sql`
       SELECT name, status, given_on, principal, repaid, principal - repaid AS owed FROM (
-        SELECT o.name, l.status::text AS status, l.disbursed_on::text AS given_on, l.principal_kobo::float8 AS principal,
+        SELECT ${operatorWithCode} AS name, l.status::text AS status, l.disbursed_on::text AS given_on, l.principal_kobo::float8 AS principal,
           COALESCE((SELECT SUM(e.amount_kobo) FROM effective_allocations e WHERE e.charge_id = l.charge_id), 0)::float8 AS repaid
         FROM loans l JOIN operators o ON o.id = l.operator_id WHERE l.status <> 'cancelled'
       ) x ORDER BY status, given_on DESC`,
+  },
+  contributions_by_week: {
+    title: "Contributions by week",
+    ranged: true,
+    columns: [
+      { key: "week", label: "Week ending", kind: "date" },
+      { key: "paid_count", label: "Paid in full", kind: "number" },
+      { key: "unpaid_count", label: "Not paid", kind: "number" },
+      ...CONTRIBUTION_FIGURES,
+    ],
+    query: (range) => sql`
+      WITH ${contributionWeeksCte(range)}
+      SELECT week_ending::text AS week,
+        COUNT(*) FILTER (WHERE NOT waived AND paid >= due)::int AS paid_count,
+        COUNT(*) FILTER (WHERE NOT waived AND paid < due)::int AS unpaid_count,
+        SUM(due)::float8 AS due, SUM(paid)::float8 AS paid, SUM(due - paid)::float8 AS owed,
+        COALESCE(SUM(charged) FILTER (WHERE waived), 0)::float8 AS waived
+      FROM weeks GROUP BY week_ending ORDER BY week_ending DESC`,
+  },
+  contributions_by_operator: {
+    title: "Contributions by operator",
+    ranged: true,
+    columns: [
+      { key: "name", label: "Operator", kind: "text" },
+      { key: "weeks_paid", label: "Weeks paid", kind: "number", total: true },
+      { key: "weeks_unpaid", label: "Weeks not paid", kind: "number", total: true },
+      ...CONTRIBUTION_FIGURES,
+    ],
+    query: (range) => sql`
+      WITH ${contributionWeeksCte(range)}
+      SELECT ${operatorWithCode} AS name,
+        COUNT(*) FILTER (WHERE NOT w.waived AND w.paid >= w.due)::int AS weeks_paid,
+        COUNT(*) FILTER (WHERE NOT w.waived AND w.paid < w.due)::int AS weeks_unpaid,
+        SUM(w.due)::float8 AS due, SUM(w.paid)::float8 AS paid, SUM(w.due - w.paid)::float8 AS owed,
+        COALESCE(SUM(w.charged) FILTER (WHERE w.waived), 0)::float8 AS waived
+      FROM weeks w JOIN operators o ON o.id = w.operator_id
+      GROUP BY o.id, o.name ORDER BY SUM(w.due - w.paid) DESC, o.name`,
+  },
+  contribution_history: {
+    title: "Contribution history",
+    ranged: true,
+    columns: [
+      { key: "week", label: "Week ending", kind: "date" },
+      { key: "name", label: "Operator", kind: "text" },
+      { key: "status", label: "Status", kind: "text" },
+      ...CONTRIBUTION_FIGURES,
+      { key: "paid_on", label: "Paid on", kind: "date" },
+    ],
+    query: (range) => sql`
+      WITH ${contributionWeeksCte(range)}
+      SELECT w.week_ending::text AS week, ${operatorWithCode} AS name,
+        CASE WHEN w.waived THEN 'Waived' WHEN w.paid >= w.due THEN 'Paid' WHEN w.paid > 0 THEN 'Part paid' ELSE 'Not paid' END AS status,
+        w.due::float8 AS due, w.paid::float8 AS paid, (w.due - w.paid)::float8 AS owed,
+        (CASE WHEN w.waived THEN w.charged ELSE 0 END)::float8 AS waived, w.last_day AS paid_on
+      FROM weeks w JOIN operators o ON o.id = w.operator_id
+      ORDER BY w.week_ending DESC, o.name`,
+  },
+  savings_by_operator: {
+    title: "Savings by operator",
+    ranged: true,
+    columns: [
+      { key: "name", label: "Operator", kind: "text" },
+      { key: "times", label: "Savings", kind: "number", total: true },
+      { key: "saved", label: "Saved", kind: "naira", total: true },
+      { key: "cleared", label: "Cleared debts", kind: "naira", total: true },
+      { key: "given_back", label: "Given back", kind: "naira", total: true },
+      { key: "damage", label: "Kept for damage", kind: "naira", total: true },
+      { key: "held", label: "Held now", kind: "naira", total: true },
+    ],
+    // Saved, cleared, given back and damage are for the dates. Held now is every
+    // saving not yet given back, whatever the dates, so it matches Total held.
+    query: (range) => sql`
+      WITH live AS (
+        SELECT d.* FROM operator_deposits d
+        WHERE NOT EXISTS (SELECT 1 FROM operator_deposit_reversals r WHERE r.deposit_id = d.id)
+      ), saved AS (
+        SELECT operator_id, COUNT(*)::int AS times, SUM(amount_kobo) AS total
+        FROM live WHERE ${between(sql`business_date`, range)} GROUP BY operator_id
+      ), settled AS (
+        SELECT operator_id, SUM(cleared_kobo) AS cleared, SUM(given_back_kobo) AS given_back, SUM(kept_kobo) AS damage
+        FROM deposit_settlements WHERE undone_at IS NULL AND ${between(sql`business_date`, range)} GROUP BY operator_id
+      ), held AS (
+        SELECT operator_id, SUM(amount_kobo) AS total FROM live
+        WHERE NOT EXISTS (SELECT 1 FROM deposit_settlement_items i WHERE i.deposit_id = live.id) GROUP BY operator_id
+      )
+      SELECT ${operatorWithCode} AS name, COALESCE(saved.times, 0)::int AS times, COALESCE(saved.total, 0)::float8 AS saved,
+        COALESCE(settled.cleared, 0)::float8 AS cleared, COALESCE(settled.given_back, 0)::float8 AS given_back,
+        COALESCE(settled.damage, 0)::float8 AS damage, COALESCE(held.total, 0)::float8 AS held
+      FROM operators o
+      LEFT JOIN saved ON saved.operator_id = o.id
+      LEFT JOIN settled ON settled.operator_id = o.id
+      LEFT JOIN held ON held.operator_id = o.id
+      WHERE saved.operator_id IS NOT NULL OR settled.operator_id IS NOT NULL OR held.operator_id IS NOT NULL
+      ORDER BY saved DESC, o.name`,
+  },
+  savings_history: {
+    title: "Savings history",
+    ranged: true,
+    columns: [
+      { key: "day", label: "Date", kind: "date" },
+      { key: "name", label: "Operator", kind: "text" },
+      { key: "receipt", label: "Receipt", kind: "text" },
+      { key: "method", label: "Method", kind: "text", labels: METHOD_LABELS },
+      { key: "saved", label: "Saved", kind: "naira", total: true },
+      { key: "reversed", label: "Reversed", kind: "naira", total: true },
+      { key: "status", label: "Status", kind: "text" },
+      { key: "taken_by", label: "Taken by", kind: "text" },
+    ],
+    // A reversed saving stays listed, in its own column, so it never adds to Saved.
+    query: (range) => sql`
+      SELECT d.business_date::text AS day, ${operatorWithCode} AS name, d.receipt_number AS receipt, d.method::text AS method,
+        (CASE WHEN r.deposit_id IS NULL THEN d.amount_kobo ELSE 0 END)::float8 AS saved,
+        (CASE WHEN r.deposit_id IS NULL THEN 0 ELSE d.amount_kobo END)::float8 AS reversed,
+        CASE WHEN r.deposit_id IS NOT NULL THEN 'Reversed' WHEN i.deposit_id IS NOT NULL THEN 'Given back' ELSE 'Held' END AS status,
+        u.name AS taken_by
+      FROM operator_deposits d
+      JOIN operators o ON o.id = d.operator_id
+      JOIN users u ON u.id = d.received_by
+      LEFT JOIN operator_deposit_reversals r ON r.deposit_id = d.id
+      LEFT JOIN deposit_settlement_items i ON i.deposit_id = d.id
+      WHERE ${between(sql`d.business_date`, range)}
+      ORDER BY d.received_at DESC`,
   },
   cash_closes: {
     title: "Cash close history",

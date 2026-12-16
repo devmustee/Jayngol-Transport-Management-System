@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ChevronLeft, ChevronRight, HandCoins } from "lucide-react";
 import { setContributionRateAction, waiveContributionAction } from "@/app/actions";
 import { ActionForm, Field, SelectField, SubmitButton, TextareaField } from "@/components/form";
-import { Badge, Card, Disclosure, Empty, PageHeader, SearchBar } from "@/components/ui";
+import { Badge, Card, Disclosure, Empty, LinkButton, PageHeader, SearchBar } from "@/components/ui";
 import { addDays } from "@/lib/clock";
 import { formatDate, OPERATOR_STATUS_LABELS, queryValue } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
@@ -96,6 +96,13 @@ export default async function ContributionsPage({ searchParams }: { searchParams
             : "Weekly contributions, paid every Sunday"
         }
         back={{ href: "/money", label: "Money" }}
+        action={
+          data.started ? (
+            <LinkButton href="/contributions/history" variant="secondary">
+              History and reports
+            </LinkButton>
+          ) : undefined
+        }
       />
       <div className="space-y-4">
         {!data.started ? (

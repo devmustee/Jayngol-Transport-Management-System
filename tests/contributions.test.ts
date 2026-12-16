@@ -17,6 +17,7 @@ import {
 import { processDay } from "@/services/daily-job";
 import { openCharges, unallocatedPayments } from "@/services/ledger";
 import { recordPayment, reversePayment } from "@/services/payments";
+import { runReport } from "@/services/reports";
 import { makeOperator, makeTricycle, makeUser, nextReference, noticesFor } from "./helpers";
 
 /**
@@ -225,6 +226,43 @@ describe("weekly contributions", () => {
     expect(mine.weeks.every((w) => w.week_ending >= sunday(1))).toBe(true);
     expect(mine.totalPaidKobo).toBeGreaterThan(0);
     await expect(listContributions(me)).rejects.toThrow();
+  });
+
+  it("reports by week and by operator with the same figures as the page", async () => {
+    const ctx = on(manager, sunday(6));
+    const range = { from: S0, to: sunday(6) };
+    const list = await listContributions(ctx, sunday(6));
+    const weeks = await runReport(ctx, "contributions_by_week", range);
+    const people = await runReport(ctx, "contributions_by_operator", range);
+    const history = await runReport(ctx, "contribution_history", range);
+
+    const last = weeks.rows.find((row) => row.week === sunday(6))!;
+    expect(last).toMatchObject({
+      due: list.expectedKobo, paid: list.collectedKobo, paid_count: list.paidCount, unpaid_count: list.unpaidCount,
+    });
+    expect(weeks.totals.owed).toBe(list.owedKobo);
+    // The waived week is on record, but not due.
+    expect(weeks.totals.waived).toBeGreaterThan(0);
+    for (const key of ["due", "paid", "owed", "waived"]) {
+      expect(people.totals[key]).toBe(weeks.totals[key]);
+      expect(history.totals[key]).toBe(weeks.totals[key]);
+    }
+
+    const row = list.operators.find((o) => o.operatorId === holder)!;
+    const name = `${row.name} · ${row.tricycle!.code}`;
+    expect(people.rows.find((r) => r.name === name)).toMatchObject({ owed: row.owedKobo, weeks_unpaid: row.weeksOwed });
+    const mine = history.rows.filter((r) => r.name === name);
+    expect(mine.map((r) => r.status)).toEqual(expect.arrayContaining(["Waived", "Not paid"]));
+    const payer = list.operators.find((o) => o.operatorId === sundayIssue)!;
+    expect(people.rows.find((r) => r.name === `${payer.name} · ${payer.tricycle!.code}`)).toMatchObject({ owed: 0, weeks_unpaid: 0 });
+    expect(history.rows.find((r) => r.name === `${payer.name} · ${payer.tricycle!.code}`)).toMatchObject({
+      status: "Paid", owed: 0, paid_on: expect.stringMatching(/^2060-/),
+    });
+    expect(mine.find((r) => r.status === "Waived")).toMatchObject({ due: 0, owed: 0, paid: 0 });
+
+    // Only Sundays inside the dates.
+    const one = await runReport(ctx, "contributions_by_week", { from: sunday(1), to: addDays(sunday(2), -1) });
+    expect(one.rows.map((r) => r.week)).toEqual([sunday(1)]);
   });
 });
 

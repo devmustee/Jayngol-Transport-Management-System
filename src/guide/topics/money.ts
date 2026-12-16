@@ -50,10 +50,12 @@ export const MONEY_TOPICS: GuideTopic[] = [
       "Cash savings go into your cash in hand, the same as cash payments.",
       "When an operator leaves, the Manager can use their savings to clear what they owe, then give back the rest.",
       "A wrong saving can only be reversed by the Manager.",
+      "On Operator savings, choose a day, a week, a month or your own dates, and search by name, phone, code number or receipt.",
+      "Report by operator shows what each person saved, what was given back and what is held now. It can be downloaded or saved as PDF.",
     ],
     links: [
       { href: "/deposits/new", label: "Record saving" },
-      { href: "/deposits", label: "Savings taken today" },
+      { href: "/deposits", label: "Operator savings" },
     ],
     related: ["record-payment", "cash-close"],
     keywords: ["deposit", "save", "savings", "month end", "refund", "give back"],
@@ -251,11 +253,12 @@ export const MONEY_TOPICS: GuideTopic[] = [
     summary:
       "Every working operator who holds a tricycle owes the weekly contribution each Sunday, even while the tricycle is in the workshop.",
     permission: "payment.record",
-    pages: ["/contributions"],
+    pages: ["/contributions", "/contributions/history"],
     steps: [
       "Go to Money, then Contributions to see who owes, most owed first.",
       "To collect, use Take contribution and choose the operator.",
       "Choose another week to see who paid it.",
+      "Tap History and reports to see every week together, then open a report by operator or by week.",
     ],
     goodToKnow: [
       "The Manager starts contributions from a Sunday. Weeks before it are never charged.",

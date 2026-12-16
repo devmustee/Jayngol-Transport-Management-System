@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, between, desc, eq, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Executor } from "@/db";
 import {
@@ -17,10 +17,12 @@ import { asPgError, DomainError, fieldError, parseInput } from "@/lib/errors";
 import { idField, positiveNairaField, requiredText } from "@/lib/fields";
 import { formatDate } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
+import type { DateRange } from "@/lib/periods";
 import { auditFrom } from "./audit";
 import { cashDate, moneySourceField, takeMoneyOut } from "./cash-book";
 import { requirePermission, type Ctx } from "./context";
 import { notifyOperators } from "./notices";
+import { operatorCode } from "./operator-code";
 import { bankReferenceField } from "./payments";
 
 const depositSchema = z.object({
@@ -217,6 +219,7 @@ const depositRow = {
   receivedAt: operatorDeposits.receivedAt,
   operatorId: operatorDeposits.operatorId,
   operatorName: operators.name,
+  operatorCode: operatorCode(sql`operators.id`),
   reversedAt: operatorDepositReversals.reversedAt,
   settlementId: depositSettlementItems.settlementId,
 };
@@ -253,38 +256,92 @@ async function depositsOf(exec: Executor, operatorId: string) {
   return { items, heldKobo: held };
 }
 
+export const SAVING_STATES = { held: "Held", given_back: "Given back", reversed: "Reversed" } as const;
+export type SavingState = keyof typeof SAVING_STATES;
+
+export type SavingFilter = {
+  /** Operator name, phone, tricycle code or receipt number. */
+  q?: string;
+  method?: "cash" | "transfer" | "pos";
+  state?: SavingState;
+};
+
+const reversed = sql`EXISTS (SELECT 1 FROM operator_deposit_reversals fr WHERE fr.deposit_id = operator_deposits.id)`;
+const givenBack = sql`EXISTS (SELECT 1 FROM deposit_settlement_items fi WHERE fi.deposit_id = operator_deposits.id)`;
+const STATE_SQL: Record<SavingState, SQL> = {
+  held: sql`(NOT ${reversed} AND NOT ${givenBack})`,
+  given_back: givenBack,
+  reversed,
+};
+
+/** Spaces, commas and case are ignored, and 080… finds a phone stored as +23480…. */
+function searchSql(q: string): SQL | undefined {
+  const text = q.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!text) return undefined;
+  const has = (column: SQL, value: string) =>
+    sql`strpos(regexp_replace(lower(COALESCE(${column}, '')), '[^a-z0-9]', '', 'g'), ${value}) > 0`;
+  const fields = [
+    has(sql`operators.name`, text),
+    has(operatorCode(sql`operators.id`), text),
+    has(sql`operator_deposits.receipt_number`, text),
+  ];
+  const digits = q.replace(/\D/g, "").replace(/^0/, "");
+  if (digits.length >= 3 && /^[\d\s+()-]+$/.test(q)) fields.push(has(sql`operators.phone`, digits));
+  return or(...fields);
+}
+
 /**
- * The savings taken on one day, with the day's totals by method and what was
- * reversed, and the total held across every day.
+ * The savings taken on one day or in a range (null for all time), newest
+ * first, with totals by method and what was reversed. The totals are added up
+ * in the database, so they cover every saving even when the list is cut short.
+ * The total held is always across every operator and day.
  */
-export async function listDeposits(ctx: Ctx, date = businessDate(ctx.clock())) {
+export async function listDeposits(
+  ctx: Ctx,
+  period: string | DateRange | null = businessDate(ctx.clock()),
+  filter: SavingFilter = {},
+) {
   requirePermission(ctx, "finance.view");
-  const [rows, held] = await Promise.all([
-    depositRows(db)
-      .where(eq(operatorDeposits.businessDate, date))
-      .orderBy(desc(operatorDeposits.receivedAt))
-      .limit(LIST_LIMIT + 1),
+  const range = typeof period === "string" ? { from: period, to: period } : period;
+  const where = and(
+    range ? between(operatorDeposits.businessDate, range.from, range.to) : undefined,
+    filter.method ? eq(operatorDeposits.method, filter.method) : undefined,
+    filter.state ? STATE_SQL[filter.state] : undefined,
+    filter.q ? searchSql(filter.q) : undefined,
+  );
+  const [items, sums, held] = await Promise.all([
+    depositRows(db).where(where).orderBy(desc(operatorDeposits.receivedAt)).limit(LIST_LIMIT),
+    db
+      .select({
+        method: operatorDeposits.method,
+        reversed: sql<boolean>`${reversed}`.as("is_reversed"),
+        count: sql<number>`COUNT(*)::int`,
+        total: sql<number>`SUM(${operatorDeposits.amountKobo})::float8`,
+      })
+      .from(operatorDeposits)
+      .innerJoin(operators, eq(operators.id, operatorDeposits.operatorId))
+      .where(where)
+      .groupBy(operatorDeposits.method, sql`is_reversed`),
     heldKobo(db),
   ]);
-  const items = rows.slice(0, LIST_LIMIT);
   const byMethod: Record<string, number> = { cash: 0, transfer: 0, pos: 0 };
   let takenKobo = 0;
   let takenCount = 0;
   let reversedKobo = 0;
   let reversedCount = 0;
-  for (const row of items) {
-    if (row.reversedAt) {
-      reversedKobo += row.amountKobo;
-      reversedCount += 1;
+  for (const row of sums) {
+    if (row.reversed) {
+      reversedKobo += row.total;
+      reversedCount += row.count;
       continue;
     }
-    takenKobo += row.amountKobo;
-    takenCount += 1;
-    byMethod[row.method] = (byMethod[row.method] ?? 0) + row.amountKobo;
+    takenKobo += row.total;
+    takenCount += row.count;
+    byMethod[row.method] = (byMethod[row.method] ?? 0) + row.total;
   }
   return {
     items,
-    truncated: rows.length > LIST_LIMIT,
+    truncated: takenCount + reversedCount > LIST_LIMIT,
     heldKobo: held,
     takenKobo,
     takenCount,
@@ -292,6 +349,13 @@ export async function listDeposits(ctx: Ctx, date = businessDate(ctx.clock())) {
     reversedKobo,
     reversedCount,
   };
+}
+
+/** The day of the first saving, where an all-time report starts. */
+export async function firstSavingDay(ctx: Ctx) {
+  requirePermission(ctx, "finance.view");
+  const [row] = await db.select({ day: sql<string | null>`MIN(${operatorDeposits.businessDate})::text` }).from(operatorDeposits);
+  return row?.day ?? businessDate(ctx.clock());
 }
 
 export async function operatorDepositsFor(ctx: Ctx, operatorId: string) {

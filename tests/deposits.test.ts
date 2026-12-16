@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { bankMovements, cashMovements, operators } from "@/db/schema";
+import { bankMovements, cashMovements, operators, tricycles } from "@/db/schema";
 import { ForbiddenError } from "@/lib/errors";
 import { bankPosition, confirmBankDeposit } from "@/services/bank";
 import { cashBook, expectedCash } from "@/services/cash-book";
@@ -12,8 +12,10 @@ import { cashDay, closeCash, collectionsFor, getStatement } from "@/services/fin
 import { getMyNotices } from "@/services/notices";
 import { recordPayment } from "@/services/payments";
 import { settleDeposit } from "@/services/deposit-settlements";
+import { issueTricycle, returnTricycle } from "@/services/assignments";
+import { runReport } from "@/services/reports";
 import { createTransfer } from "@/services/transfers";
-import { makeOperator, makeUser, nextReference } from "./helpers";
+import { makeOperator, makeTricycle, makeUser, nextReference } from "./helpers";
 
 const wat = (date: string, time = "12:00") => new Date(`${date}T${time}:00+01:00`);
 const on = (ctx: Ctx, date: string, time?: string): Ctx => ({ ...ctx, clock: () => wat(date, time) });
@@ -294,5 +296,71 @@ describe("savings fixes", () => {
     expect(day.byMethod.pos).toBeGreaterThanOrEqual(400_000);
     expect(day.reversedKobo).toBeGreaterThanOrEqual(100_000);
     expect(day.takenKobo).toBeGreaterThanOrEqual(700_000);
+  });
+});
+
+describe("filters and reports", () => {
+  const DATE = "2036-09-10";
+  const range = { from: "2036-09-01", to: "2036-09-30" };
+
+  it("filters by dates, operator, code, method and state, and the reports agree", async () => {
+    const boss = on(manager, DATE);
+    const named = async (id: string) => (await db.query.operators.findFirst({ where: eq(operators.id, id) }))!;
+    const operator = await named((await makeOperator(manager)).id);
+    const other = await named((await makeOperator(manager)).id);
+    const { id: tricycleId } = await makeTricycle(manager);
+    const tricycle = (await db.query.tricycles.findFirst({ where: eq(tricycles.id, tricycleId) }))!;
+    const issued = await issueTricycle(on(manager, "2036-09-01"), {
+      tricycleId: tricycle.id, operatorId: operator.id, issuedOn: "2036-09-01",
+    });
+    const pos = await recordDeposit(boss, form(operator.id, "pos", nextReference(), "4,000"));
+    const gone = await recordDeposit(boss, form(operator.id, "cash", undefined, "1,000"));
+    await reverseDeposit(boss, gone.id, { reason: "Mistake" });
+    const cash = await recordDeposit(on(manager, "2036-09-12"), form(operator.id, "cash", undefined, "3,000"));
+    const theirs = await recordDeposit(boss, form(other.id, "cash", undefined, "9,000"));
+    const ids = async (filter: Parameters<typeof listDeposits>[2], period: Parameters<typeof listDeposits>[1] = range) =>
+      (await listDeposits(boss, period, filter)).items.map((row) => row.id);
+
+    expect(new Set(await ids({}))).toEqual(new Set([pos.id, gone.id, cash.id, theirs.id]));
+    // Spaces, commas and case in the code do not matter.
+    const loose = tricycle.codeNumber.toLowerCase().replace(/[^a-z0-9]/g, " ");
+    expect(new Set(await ids({ q: loose }))).toEqual(new Set([pos.id, gone.id, cash.id]));
+    expect(await ids({ q: other.name })).toContain(theirs.id);
+    expect(await ids({ q: "no such person" })).toEqual([]);
+    expect(await ids({ method: "pos" })).toEqual([pos.id]);
+    expect(await ids({ state: "reversed" })).toEqual([gone.id]);
+    expect(new Set(await ids({ state: "held" }))).toEqual(new Set([pos.id, cash.id, theirs.id]));
+    expect(await ids({}, "2036-09-12")).toEqual([cash.id]);
+    expect(await ids({ q: tricycle.codeNumber }, null)).toHaveLength(3);
+
+    const mine = await listDeposits(boss, range, { q: tricycle.codeNumber });
+    expect(mine).toMatchObject({
+      takenKobo: 700_000, takenCount: 2, reversedKobo: 100_000, reversedCount: 1, byMethod: { cash: 300_000, pos: 400_000 },
+    });
+
+    await settleDeposit(on(manager, "2036-09-30"), { operatorId: operator.id, clear: [], source: "bank" });
+    expect(new Set(await ids({ state: "given_back" }))).toEqual(new Set([pos.id, cash.id]));
+
+    const people = await runReport(boss, "savings_by_operator", range);
+    const label = `${operator.name} · ${tricycle.codeNumber}`;
+    expect(people.rows.find((row) => row.name === label)).toMatchObject({
+      times: 2, saved: 700_000, cleared: 0, given_back: 700_000, damage: 0, held: 0,
+    });
+    // Never had a tricycle, so the name alone.
+    expect(people.rows.find((row) => row.name === other.name)).toMatchObject({ saved: 900_000, held: 900_000 });
+    const page = await listDeposits(boss, range);
+    expect(people.totals.saved).toBe(page.takenKobo);
+    expect(people.totals.held).toBe(page.heldKobo);
+
+    const history = await runReport(boss, "savings_history", range);
+    expect(history.totals).toEqual({ saved: page.takenKobo, reversed: page.reversedKobo });
+    expect(history.rows).toHaveLength(page.takenCount + page.reversedCount);
+    expect(history.rows.filter((row) => row.name === label).map((row) => row.status).sort()).toEqual([
+      "Given back", "Given back", "Reversed",
+    ]);
+
+    // After a return the last code still shows on the reports.
+    await returnTricycle(on(manager, "2036-10-01"), issued.id, { returnedOn: "2036-10-01", reason: "reassigned" });
+    expect((await runReport(boss, "savings_by_operator", range)).rows.some((row) => row.name === label)).toBe(true);
   });
 });
