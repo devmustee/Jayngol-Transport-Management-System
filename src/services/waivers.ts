@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import { db, type Tx } from "@/db";
 import {
@@ -15,12 +15,15 @@ import { DomainError, fieldError, parseInput } from "@/lib/errors";
 import { dateField, idField, requiredText } from "@/lib/fields";
 import { formatDate } from "@/lib/format";
 import { formatNaira, parseNairaToKobo } from "@/lib/money";
+import type { DateRange } from "@/lib/periods";
 import { auditFrom } from "./audit";
 import { requirePermission, type Ctx } from "./context";
 import { SACKING_DAYS } from "./daily-job";
 import { applyCredit, openCharges, unpaidDaysAsOf, voidCharge } from "./ledger";
 import { notifyOperators } from "./notices";
 import { notifyMany } from "./notifications";
+import { operatorCode } from "./operator-code";
+import { columnHas, phoneHas, squash } from "./search-sql";
 
 /**
  * Balance waivers: the Manager forgives all or part of an operator's daily
@@ -363,11 +366,146 @@ export async function waiveFleetDay(ctx: Ctx, raw: unknown) {
   });
 }
 
-/** Every waiver, newest first, with its days, for the Waivers page. */
-export async function listWaivers(ctx: Ctx) {
+export type WaiverFilter = {
+  /** By the Lagos day the Manager waived it. */
+  range?: DateRange | null;
+  operatorId?: string;
+  reason?: WaiverReason;
+  /** Operator, phone, tricycle, plate, reason, note or who waived it. */
+  q?: string;
+  /** One waiver, or one whole-fleet day: the links in notices. */
+  id?: string;
+  fleetDay?: string;
+};
+
+/** The Lagos day a waiver was made. */
+const waivedOn = sql`(w.waived_at AT TIME ZONE 'Africa/Lagos')::date`;
+
+/** The tricycle held now, for the cards and the search. */
+const heldNow = sql`
+  SELECT t.code_number, t.registration_number
+  FROM assignments a JOIN tricycles t ON t.id = a.tricycle_id
+  WHERE a.operator_id = w.operator_id AND a.returned_on IS NULL
+  ORDER BY a.issued_on DESC LIMIT 1`;
+
+function waiverWhere({ range, operatorId, reason, q, id, fleetDay }: WaiverFilter): SQL {
+  const parts: SQL[] = [];
+  if (range) parts.push(sql`${waivedOn} BETWEEN ${range.from}::date AND ${range.to}::date`);
+  if (operatorId) parts.push(sql`w.operator_id = ${operatorId}`);
+  if (reason) parts.push(sql`w.reason = ${reason}`);
+  if (id) parts.push(sql`w.id = ${id}`);
+  if (fleetDay) parts.push(sql`w.fleet_day = ${fleetDay}::date`);
+  const text = squash(q ?? "");
+  if (text) {
+    const matches: SQL[] = [
+      columnHas(sql`o.name`, text),
+      columnHas(sql`w.note`, text),
+      columnHas(sql`(SELECT name FROM users WHERE id = w.waived_by)`, text),
+      columnHas(sql`(SELECT held.code_number || ' ' || held.registration_number FROM (${heldNow}) held)`, text),
+      columnHas(
+        sql`(SELECT string_agg(t.code_number, ' ') FROM balance_waiver_lines l JOIN charges c ON c.id = l.charge_id
+             JOIN tricycles t ON t.id = c.tricycle_id WHERE l.waiver_id = w.id)`,
+        text,
+      ),
+    ];
+    const phone = phoneHas(sql`o.phone`, q!);
+    if (phone) matches.push(phone);
+    for (const [key, label] of Object.entries(WAIVER_REASON_LABELS)) {
+      if (squash(label).includes(text)) matches.push(sql`w.reason = ${key}`);
+    }
+    parts.push(sql`(${sql.join(matches, sql` OR `)})`);
+  }
+  return parts.length > 0 ? sql.join(parts, sql` AND `) : sql`TRUE`;
+}
+
+/**
+ * One row per day waived, as a query to add up. The late fine is the one
+ * waived at the same moment for that day. It stays waived after a reversal,
+ * so it counts even when the day itself is owed again.
+ */
+export const waivedDays = (filter: WaiverFilter) => sql`
+  SELECT w.id AS waiver_id, w.operator_id, w.reason, w.note, w.waived_by, w.waived_at, ${waivedOn} AS waived_on,
+         c.business_date, c.tricycle_id, l.amount_kobo AS amount, r.waiver_id IS NOT NULL AS reversed,
+         CASE WHEN w.fine_waived THEN COALESCE((
+           SELECT SUM(v.amount_kobo) FROM violations v
+           WHERE v.source_charge_id = l.charge_id AND v.status = 'waived' AND v.decided_at = w.waived_at), 0)
+         ELSE 0 END AS fine
+  FROM balance_waivers w
+  JOIN operators o ON o.id = w.operator_id
+  JOIN balance_waiver_lines l ON l.waiver_id = w.id
+  JOIN charges c ON c.id = l.charge_id
+  LEFT JOIN balance_waiver_reversals r ON r.waiver_id = w.id
+  WHERE ${waiverWhere(filter)}`;
+
+/** Times, days and money of the waivers in force among `waivedDays` rows named `d`. A day waived in parts is one day. */
+export const waivedFigures = sql`
+  COUNT(DISTINCT d.waiver_id) FILTER (WHERE NOT d.reversed)::int AS times,
+  COUNT(DISTINCT (d.operator_id, d.business_date)) FILTER (WHERE NOT d.reversed)::int AS days,
+  COALESCE(SUM(d.amount) FILTER (WHERE NOT d.reversed), 0)::float8 AS waived,
+  COALESCE(SUM(d.fine), 0)::float8 AS fines`;
+
+type Figures = { times: number; days: number; waived: number; fines: number };
+
+/** What was waived and is still in force, with the split by reason, largest first. */
+export async function waiverTotals(ctx: Ctx, filter: WaiverFilter = {}) {
   requirePermission(ctx, "finance.view");
   const rows = (await db.execute(sql`
-    SELECT w.id, w.operator_id, o.name AS operator_name, o.phone, w.reason, w.note, w.fine_waived,
+    SELECT d.reason, ${waivedFigures}, MIN(d.waived_on)::text AS first_on
+    FROM (${waivedDays(filter)}) d GROUP BY GROUPING SETS ((d.reason), ()) ORDER BY waived DESC
+  `)) as unknown as (Figures & { reason: WaiverReason | null; first_on: string | null })[];
+  const all = rows.find((row) => row.reason === null)!;
+  return {
+    times: all.times,
+    days: all.days,
+    waivedKobo: all.waived,
+    finesKobo: all.fines,
+    /** The day of the first waiver, where an all-time report starts. */
+    firstOn: all.first_on,
+    byReason: rows
+      .filter((row): row is typeof row & { reason: WaiverReason } => row.reason !== null && row.times > 0)
+      .map((row) => ({ reason: row.reason, waivedKobo: row.waived, times: row.times })),
+  };
+}
+
+/** One row for each operator waived, largest amount first. */
+export async function waiversByOperator(ctx: Ctx, filter: WaiverFilter = {}) {
+  requirePermission(ctx, "finance.view");
+  const rows = (await db.execute(sql`
+    SELECT d.operator_id, o.name, ${operatorCode(sql`d.operator_id`)} AS code, ${waivedFigures},
+           MAX(d.waived_on) FILTER (WHERE NOT d.reversed)::text AS last_on
+    FROM (${waivedDays(filter)}) d JOIN operators o ON o.id = d.operator_id
+    GROUP BY d.operator_id, o.name
+    HAVING bool_or(NOT d.reversed) OR SUM(d.fine) > 0
+    ORDER BY waived DESC, o.name
+  `)) as unknown as (Figures & { operator_id: string; name: string; code: string | null; last_on: string | null })[];
+  return rows.map((row) => ({
+    operatorId: row.operator_id,
+    name: row.name,
+    code: row.code,
+    times: row.times,
+    days: row.days,
+    waivedKobo: row.waived,
+    finesKobo: row.fines,
+    lastOn: row.last_on,
+  }));
+}
+
+export const WAIVERS_PER_PAGE = 50;
+
+/** Waivers newest first, a page at a time, each with its days. Reversed ones are included. */
+export async function listWaivers(ctx: Ctx, filter: WaiverFilter = {}, wantedPage = 1) {
+  requirePermission(ctx, "finance.view");
+  const where = waiverWhere(filter);
+  const [count] = (await db.execute(sql`
+    SELECT COUNT(*)::int AS n FROM balance_waivers w JOIN operators o ON o.id = w.operator_id WHERE ${where}
+  `)) as unknown as { n: number }[];
+  const total = count!.n;
+  const pages = Math.max(1, Math.ceil(total / WAIVERS_PER_PAGE));
+  const page = Math.min(Math.max(1, Math.trunc(wantedPage) || 1), pages);
+  const rows = (await db.execute(sql`
+    SELECT w.id, w.operator_id, o.name AS operator_name, o.phone, w.reason, w.note,
+           COALESCE((SELECT SUM(v.amount_kobo) FROM violations v JOIN balance_waiver_lines l ON l.charge_id = v.source_charge_id
+                     WHERE w.fine_waived AND l.waiver_id = w.id AND v.status = 'waived' AND v.decided_at = w.waived_at), 0)::float8 AS fine,
            w.fleet_day::text AS fleet_day, w.waived_at, u.name AS waived_by,
            r.reason AS reversal_reason, r.reversed_at, ru.name AS reversed_by,
            held.code_number, held.registration_number,
@@ -381,14 +519,10 @@ export async function listWaivers(ctx: Ctx) {
     JOIN users u ON u.id = w.waived_by
     LEFT JOIN balance_waiver_reversals r ON r.waiver_id = w.id
     LEFT JOIN users ru ON ru.id = r.reversed_by
-    LEFT JOIN LATERAL (
-      SELECT t.code_number, t.registration_number
-      FROM assignments a JOIN tricycles t ON t.id = a.tricycle_id
-      WHERE a.operator_id = o.id AND a.returned_on IS NULL
-      ORDER BY a.issued_on DESC LIMIT 1
-    ) held ON true
-    ORDER BY w.waived_at DESC
-    LIMIT 500
+    LEFT JOIN LATERAL (${heldNow}) held ON true
+    WHERE ${where}
+    ORDER BY w.waived_at DESC, w.id
+    LIMIT ${WAIVERS_PER_PAGE} OFFSET ${(page - 1) * WAIVERS_PER_PAGE}
   `)) as unknown as {
     id: string;
     operator_id: string;
@@ -396,7 +530,7 @@ export async function listWaivers(ctx: Ctx) {
     phone: string;
     reason: WaiverReason;
     note: string;
-    fine_waived: boolean;
+    fine: number;
     fleet_day: string | null;
     waived_at: Date | string;
     waived_by: string;
@@ -407,7 +541,7 @@ export async function listWaivers(ctx: Ctx) {
     registration_number: string | null;
     lines: { date: string; amount: number; code: string | null }[] | null;
   }[];
-  return rows.map((row) => {
+  const items = rows.map((row) => {
     const lines = (row.lines ?? []).map((l) => ({ date: String(l.date).slice(0, 10), amountKobo: Number(l.amount), code: l.code }));
     return {
       id: row.id,
@@ -417,7 +551,7 @@ export async function listWaivers(ctx: Ctx) {
       tricycle: row.code_number ? { code: row.code_number, registration: row.registration_number! } : null,
       reason: row.reason,
       note: row.note,
-      fineWaived: row.fine_waived,
+      fineKobo: row.fine,
       fleetDay: row.fleet_day,
       waivedAt: new Date(row.waived_at),
       waivedBy: row.waived_by,
@@ -428,7 +562,10 @@ export async function listWaivers(ctx: Ctx) {
       totalKobo: lines.reduce((s, l) => s + l.amountKobo, 0),
     };
   });
+  return { items, total, page, pages };
 }
+
+export type Waiver = Awaited<ReturnType<typeof listWaivers>>["items"][number];
 
 /** Waived amounts on one operator's days, for the statement. */
 export async function waivedOnDays(operatorId: string) {

@@ -100,11 +100,12 @@ export const RECORDS_TOPICS: GuideTopic[] = [
       "Who has a loan? Loan book: each loan, what was repaid and what is still owed.",
       "Who is saving? Savings by operator: saved, cleared, given back and held now. Savings history lists every saving.",
       "Who pays contributions? Contributions by operator, or Contributions by week. Contribution history lists every operator's weeks.",
+      "Who was waived? Waivers by operator: times, days and amount. Waiver history lists each day with its reason and who waived it.",
       "Did the cash counts match? Cash close history: expected, counted, the difference and who checked it.",
     ],
     links: [{ href: "/reports", label: "Reports" }],
     related: ["reports"],
-    keywords: ["which", "collections", "unpaid", "arrears", "income", "repair", "offences", "inspections", "store", "expenses", "loan", "savings", "contributions", "cash close"],
+    keywords: ["which", "collections", "unpaid", "arrears", "income", "repair", "offences", "inspections", "store", "expenses", "loan", "savings", "contributions", "waivers", "cash close"],
     about: ["src/services/reports.ts REPORTS"],
   },
   {

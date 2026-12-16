@@ -278,7 +278,7 @@ export const MONEY_TOPICS: GuideTopic[] = [
     summary:
       "The Manager can waive an operator's unpaid days, or a whole day for the fleet. Waived money is forgiven, not paid, and the Owner is told.",
     permission: "balance.waive",
-    pages: ["/waivers/new", "/waivers", "/no-balance-days"],
+    pages: ["/waivers/new", "/waivers", "/no-balance-days", "/operators/[id]/waivers"],
     steps: [
       "For one operator: go to Unpaid balances and tap Waive beside them. Choose the days and how much of each, the reason and a note, then tap Waive.",
       "For a day nobody could work, such as a strike or a flood: go to No-balance days and use Waive a past day for the whole fleet.",
@@ -288,6 +288,8 @@ export const MONEY_TOPICS: GuideTopic[] = [
       "Money already paid on a waived day stays where it is.",
       "A waiver can be reversed with a reason: its days are owed again. A late fine waived with it stays waived.",
       "Waiving the same fleet day twice changes nothing.",
+      "To see how much each person was waived, open Waivers and tap By operator. Tap a name for every waiver, its reason and who made it.",
+      "Dates on Waivers are the day it was waived. The Annual balance uses the day the balance was for, so the two can differ.",
     ],
     links: [
       { href: "/waivers", label: "Waivers" },

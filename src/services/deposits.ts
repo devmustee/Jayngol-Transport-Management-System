@@ -24,6 +24,7 @@ import { requirePermission, type Ctx } from "./context";
 import { notifyOperators } from "./notices";
 import { operatorCode } from "./operator-code";
 import { bankReferenceField } from "./payments";
+import { columnHas, phoneHas, squash } from "./search-sql";
 
 const depositSchema = z.object({
   operatorId: idField("operator"),
@@ -274,20 +275,15 @@ const STATE_SQL: Record<SavingState, SQL> = {
   reversed,
 };
 
-/** Spaces, commas and case are ignored, and 080… finds a phone stored as +23480…. */
 function searchSql(q: string): SQL | undefined {
-  const text = q.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const text = squash(q);
   if (!text) return undefined;
-  const has = (column: SQL, value: string) =>
-    sql`strpos(regexp_replace(lower(COALESCE(${column}, '')), '[^a-z0-9]', '', 'g'), ${value}) > 0`;
-  const fields = [
-    has(sql`operators.name`, text),
-    has(operatorCode(sql`operators.id`), text),
-    has(sql`operator_deposits.receipt_number`, text),
-  ];
-  const digits = q.replace(/\D/g, "").replace(/^0/, "");
-  if (digits.length >= 3 && /^[\d\s+()-]+$/.test(q)) fields.push(has(sql`operators.phone`, digits));
-  return or(...fields);
+  return or(
+    columnHas(sql`operators.name`, text),
+    columnHas(operatorCode(sql`operators.id`), text),
+    columnHas(sql`operator_deposits.receipt_number`, text),
+    phoneHas(sql`operators.phone`, q),
+  );
 }
 
 /**

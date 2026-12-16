@@ -9,7 +9,7 @@ import { ActionForm, Field, SelectField, SubmitButton, TextareaField } from "@/c
 import { Badge, Card, Details, Disclosure, Empty, LinkButton, operatorTone, PageHeader } from "@/components/ui";
 import { businessDate } from "@/lib/clock";
 import { isUuid } from "@/lib/fields";
-import { CLOSED_REASON_LABELS, formatDate, METHOD_LABELS, OPERATOR_STATUS_LABELS } from "@/lib/format";
+import { CLOSED_REASON_LABELS, countText, formatDate, METHOD_LABELS, OPERATOR_STATUS_LABELS } from "@/lib/format";
 import { formatNaira } from "@/lib/money";
 import { can } from "@/lib/permissions";
 import { formatPhone } from "@/lib/phone";
@@ -25,6 +25,7 @@ import { moneySources } from "@/services/cash-book";
 import { activeLoanFor } from "@/services/loans";
 import { getOperator } from "@/services/operators";
 import { listInStockTricycles } from "@/services/tricycles";
+import { waiverTotals } from "@/services/waivers";
 import { helpForPage } from "@/guide";
 
 export const metadata: Metadata = { title: "Operator" };
@@ -65,14 +66,15 @@ export default async function OperatorPage({
   const inStock = canIssue ? await listInStockTricycles(ctx) : [];
   const journey = operator.status === "active" ? await getOperatorJourney(ctx, id) : null;
   const seesMoney = can(ctx.actor.role, "finance.view");
-  const [deposits, balancePeriods, loan, position] = seesMoney
+  const [deposits, balancePeriods, loan, position, waived] = seesMoney
     ? await Promise.all([
         operatorDepositsFor(ctx, id),
         operatorBalancePeriods(ctx, id),
         activeLoanFor(ctx, id),
         depositPosition(ctx, id),
+        waiverTotals(ctx, { operatorId: id }),
       ])
-    : [null, null, null, null];
+    : [null, null, null, null, null];
   const settleNow = position && position.canSettle && position.dueKobo > 0;
   const sources = settleNow ? await moneySources(ctx) : [];
   const today = businessDate(ctx.clock());
@@ -161,6 +163,17 @@ export default async function OperatorPage({
                 {loan.repaidKobo > 0 ? `${formatNaira(loan.repaidKobo)} paid back` : "Nothing paid back yet"}
               </span>
               <span className="font-semibold tabular-nums">{formatNaira(loan.owedKobo)} left</span>
+            </Link>
+          </Card>
+        ) : null}
+
+        {waived?.firstOn ? (
+          <Card title="Waivers">
+            <Link href={`/operators/${id}/waivers`} className="flex min-h-11 items-center justify-between gap-3 hover:text-gold-deep">
+              <span className="text-sm text-muted">
+                {waived.times > 0 ? `${countText(waived.times, "waiver")} · ${countText(waived.days, "day")}` : "All reversed"}
+              </span>
+              <span className="font-semibold tabular-nums">{formatNaira(waived.waivedKobo)} waived</span>
             </Link>
           </Card>
         ) : null}

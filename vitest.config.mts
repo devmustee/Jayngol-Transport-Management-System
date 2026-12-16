@@ -9,6 +9,8 @@ export default defineConfig({
     globalSetup: ["tests/global-setup.ts"],
     setupFiles: ["tests/setup.ts"],
     fileParallelism: false,
+    // Some tests run whole nights of the daily job, close to the default 5 seconds.
+    testTimeout: 20_000,
     env: {
       DATABASE_URL:
         process.env.TEST_DATABASE_URL ?? "postgres://localhost:5432/jayngol_test",

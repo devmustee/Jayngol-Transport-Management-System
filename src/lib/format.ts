@@ -163,3 +163,6 @@ export const AWARD_PRIZES = {
   clean_vehicle: "Clothes",
   law_abiding: "Cash",
 } as const;
+
+/** "1 day", "3 days". */
+export const countText = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;

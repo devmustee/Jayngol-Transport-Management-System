@@ -3,11 +3,13 @@ import { notFound } from "next/navigation";
 import { PrintButton } from "@/components/print-button";
 import { Empty, PageHeader } from "@/components/ui";
 import { businessDate } from "@/lib/clock";
+import { isUuid } from "@/lib/fields";
 import { formatDate, queryValue } from "@/lib/format";
 import { readHistoryFilter } from "@/lib/history-filter";
 import { formatNaira } from "@/lib/money";
 import { requirePage } from "@/lib/session";
 import { helpForPage } from "@/guide";
+import { getOperator } from "@/services/operators";
 import Link from "next/link";
 import { defaultFrom, GROUPING_LABELS, GROUPING_TABS, GROUPINGS, isReportKey, parseGrouping, runReport, type Column } from "@/services/reports";
 
@@ -44,16 +46,20 @@ export default async function ReportPage({
   const today = businessDate(ctx.clock());
   const requested = parseGrouping(queryValue(query.group));
   const [from, to] = [filter.from ?? defaultFrom(today, requested), filter.to ?? today].sort() as [string, string];
-  const report = await runReport(ctx, key, { from, to }, requested);
-  const csvHref = `/api/reports/${key}?from=${from}&to=${to}${report.groupable ? `&group=${report.group}` : ""}`;
+  const operatorId = queryValue(query.operator);
+  const person = operatorId ? (isUuid(operatorId) ? await getOperator(ctx, operatorId) : null) : undefined;
+  if (person === null) notFound();
+  const report = await runReport(ctx, key, { from, to }, requested, operatorId);
+  const forOperator = report.perOperator && person ? person.operator : null;
+  const csvHref = `/api/reports/${key}?from=${from}&to=${to}${report.groupable ? `&group=${report.group}` : ""}${forOperator ? `&operator=${forOperator.id}` : ""}`;
 
   return (
     <>
       <PageHeader
         title={report.title}
         help={helpForPage(ctx.actor.role, "/reports/[key]")?.id}
-        subtitle={report.ranged ? `${formatDate(from)} to ${formatDate(to)}` : `As of ${formatDate(today)}`}
-        back={{ href: "/reports", label: "Reports" }}
+        subtitle={(forOperator ? `${forOperator.name} · ` : "") + (report.ranged ? `${formatDate(from)} to ${formatDate(to)}` : `As of ${formatDate(today)}`)}
+        back={forOperator ? { href: `/operators/${forOperator.id}/waivers`, label: "Waivers" } : { href: "/reports", label: "Reports" }}
       />
       <div className="mb-4 space-y-3 print:hidden">
         {report.groupable ? (
@@ -74,6 +80,7 @@ export default async function ReportPage({
         ) : null}
         {report.ranged ? (
           <form className={`grid grid-cols-2 items-end gap-3 ${report.groupable ? "sm:grid-cols-4" : "sm:grid-cols-3"}`}>
+            {forOperator ? <input type="hidden" name="operator" value={forOperator.id} /> : null}
             <label className="min-w-0 font-medium">
               From
               <input type="date" name="from" defaultValue={from} className={INPUT} />

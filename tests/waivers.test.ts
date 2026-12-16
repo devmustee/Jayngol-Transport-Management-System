@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { beforeAll, describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { charges, dismissals, violations } from "@/db/schema";
+import { balanceWaiverLines, balanceWaivers, charges, dismissals, operators, violations } from "@/db/schema";
 import { addDays } from "@/lib/clock";
 import { issueTricycle } from "@/services/assignments";
 import { balanceTotals } from "@/services/balance-periods";
@@ -10,7 +10,8 @@ import type { Ctx } from "@/services/context";
 import { processDay } from "@/services/daily-job";
 import { openCharges, unallocatedPayments, unpaidDaysAsOf } from "@/services/ledger";
 import { recordPayment } from "@/services/payments";
-import { listWaivers, reverseWaiver, waiveBalances, waiveFleetDay } from "@/services/waivers";
+import { reportCsv, runReport } from "@/services/reports";
+import { listWaivers, reverseWaiver, waiveBalances, waiveFleetDay, waiversByOperator, waiverTotals } from "@/services/waivers";
 import { makeOperator, makeTricycle, makeUser, nextReference, noticesFor } from "./helpers";
 
 /** Waivers run in 2062, away from every other test's dates. */
@@ -135,7 +136,7 @@ describe("balance waivers", () => {
     await reverseWaiver(manager, id, { reason: "Released the same day" });
     expect((await openCharges(db, op.operatorId, "daily_balance")).reduce((s, c) => s + c.outstandingKobo, 0)).toBe(2_000_000);
     await expect(reverseWaiver(manager, id, { reason: "Again" })).rejects.toThrow(/already been reversed/);
-    expect((await listWaivers(manager)).find((w) => w.id === id)?.reversal?.reason).toBe("Released the same day");
+    expect((await listWaivers(manager, { id })).items[0]?.reversal?.reason).toBe("Released the same day");
   });
 
   it("reports due, waived, paid and owed that add up", async () => {
@@ -225,6 +226,9 @@ describe("balance waivers", () => {
       clock: at("2062-05-06"),
     };
     await expect(listWaivers(me)).rejects.toThrow();
+    await expect(waiverTotals(me)).rejects.toThrow();
+    await expect(waiversByOperator(me)).rejects.toThrow();
+    await expect(runReport(me, "waiver_history", { from: "2062-01-01", to: "2062-12-31" })).rejects.toThrow();
   });
 
   it("never lets a waiver line point at something other than a daily balance", async () => {
@@ -236,5 +240,134 @@ describe("balance waivers", () => {
     await expect(
       waiveBalances(manager, { operatorId: op.operatorId, reason: "other", note: "x", waiveFine: false, lines: [{ chargeId: fine!.id }] }),
     ).rejects.toThrow(/already paid or waived/);
+  });
+
+  describe("history and reports", () => {
+    const JULY = { from: "2062-07-01", to: "2062-07-31" };
+    const JULY_5 = { from: "2062-07-05", to: "2062-07-05" };
+
+    it("adds up by operator, leaving out reversed waivers and counting a split day once", async () => {
+      const a = await owing(["2062-06-01", "2062-06-02", "2062-06-03"]);
+      const b = await owing(["2062-06-01"]);
+      const base = { note: "Agreed", waiveFine: false };
+      const ctx = on(manager, "2062-07-10");
+      // One day in two parts, then another whole day.
+      await waiveBalances(ctx, { ...base, operatorId: a.operatorId, reason: "illness", lines: [{ chargeId: a.ids[0]!, amount: "4,000" }] });
+      await waiveBalances(ctx, { ...base, operatorId: a.operatorId, reason: "illness", lines: [{ chargeId: a.ids[0]! }] });
+      await waiveBalances(on(manager, "2062-07-12"), { ...base, operatorId: a.operatorId, reason: "breakdown", lines: [{ chargeId: a.ids[1]! }] });
+      const undone = await waiveBalances(ctx, { ...base, operatorId: a.operatorId, reason: "police", lines: [{ chargeId: a.ids[2]! }] });
+      await reverseWaiver(ctx, undone.id, { reason: "Mistake" });
+      const onlyUndone = await waiveBalances(ctx, { ...base, operatorId: b.operatorId, reason: "other", lines: [{ chargeId: b.ids[0]! }] });
+      await reverseWaiver(ctx, onlyUndone.id, { reason: "Mistake" });
+
+      const people = await waiversByOperator(ctx, { range: JULY });
+      expect(people.find((row) => row.operatorId === a.operatorId)).toMatchObject({
+        times: 3, days: 2, waivedKobo: 2_000_000, lastOn: "2062-07-12",
+      });
+      expect(people.some((row) => row.operatorId === b.operatorId)).toBe(false);
+
+      const totals = await waiverTotals(ctx, { range: JULY, operatorId: a.operatorId });
+      expect(totals).toMatchObject({ times: 3, days: 2, waivedKobo: 2_000_000, firstOn: "2062-07-10" });
+      expect(totals.byReason.map((row) => [row.reason, row.waivedKobo]).sort()).toEqual([
+        ["breakdown", 1_000_000],
+        ["illness", 1_000_000],
+      ]);
+
+      // The history keeps the reversed one, and the report keeps it out of Waived.
+      expect((await listWaivers(ctx, { range: JULY, operatorId: a.operatorId })).total).toBe(4);
+      const mine = await runReport(ctx, "waiver_history", JULY, "day", a.operatorId);
+      expect(mine.rows).toHaveLength(4);
+      expect(mine.totals).toEqual({ waived: 2_000_000, reversed: 1_000_000, fine: 0 });
+      expect(reportCsv(mine)).toContain("Breakdown");
+
+      const everyone = await waiverTotals(ctx, { range: JULY });
+      const report = await runReport(ctx, "waivers_by_operator", JULY);
+      expect(report.totals).toEqual({
+        times: everyone.times, days: everyone.days, waived: everyone.waivedKobo, fines: everyone.finesKobo,
+      });
+      expect((await runReport(ctx, "waiver_history", JULY)).totals.waived).toBe(everyone.waivedKobo);
+      expect(people.reduce((sum, row) => sum + row.waivedKobo, 0)).toBe(everyone.waivedKobo);
+    });
+
+    it("puts a waiver made just after midnight in Lagos on the new day", async () => {
+      const op = await owing(["2062-06-01"]);
+      // 00:30 in Lagos is still the day before in UTC.
+      await waiveBalances(on(manager, "2062-07-05", "00:30"), {
+        operatorId: op.operatorId, reason: "illness", note: "Ill", waiveFine: false, lines: [{ chargeId: op.ids[0]! }],
+      });
+      const operatorId = op.operatorId;
+      expect((await waiverTotals(manager, { operatorId, range: JULY_5 })).times).toBe(1);
+      expect((await waiverTotals(manager, { operatorId, range: { from: "2062-07-04", to: "2062-07-04" } })).times).toBe(0);
+      expect((await runReport(manager, "waiver_history", JULY_5, "day", operatorId)).rows[0]).toMatchObject({ waived_on: "2062-07-05" });
+    });
+
+    it("shows the late fine waived with a day, even after the waiver is reversed", async () => {
+      const operator = await makeOperator(manager);
+      const tricycle = await makeTricycle(manager);
+      await issueTricycle(on(manager, "2062-08-01"), { tricycleId: tricycle.id, operatorId: operator.id, issuedOn: "2062-08-01" });
+      for (const day of ["2062-08-02", "2062-08-03", "2062-08-04"]) await processDay(day, at(day, "00:05"));
+      const [fine] = await openCharges(db, operator.id, "penalty");
+      const [day] = await openCharges(db, operator.id, "daily_balance");
+      const ctx = on(manager, "2062-08-04");
+      const { id } = await waiveBalances(ctx, {
+        operatorId: operator.id, reason: "accident", note: "Crash", waiveFine: true, lines: [{ chargeId: day!.id }],
+      });
+      expect((await listWaivers(ctx, { id })).items[0]!.fineKobo).toBe(fine!.amountKobo);
+      expect((await waiverTotals(ctx, { operatorId: operator.id })).finesKobo).toBe(fine!.amountKobo);
+      await reverseWaiver(ctx, id, { reason: "Mistake" });
+      // The fine stays waived, so it is still counted.
+      expect(await waiverTotals(ctx, { operatorId: operator.id })).toMatchObject({
+        times: 0, waivedKobo: 0, finesKobo: fine!.amountKobo,
+      });
+    });
+
+    it("searches by name, phone, reason, note and code, ignoring spaces and commas", async () => {
+      const op = await owing(["2062-06-01"]);
+      const tricycle = await makeTricycle(manager);
+      await issueTricycle(on(manager, "2062-09-01"), { tricycleId: tricycle.id, operatorId: op.operatorId, issuedOn: "2062-09-01" });
+      const { id } = await waiveBalances(on(manager, "2062-09-02"), {
+        operatorId: op.operatorId, reason: "staff_mistake", note: "Zebra crossing 50%", waiveFine: false, lines: [{ chargeId: op.ids[0]! }],
+      });
+      const [person] = await db.select().from(operators).where(eq(operators.id, op.operatorId));
+      const [held] = (await db.execute(sql`SELECT code_number AS code FROM tricycles WHERE id = ${tricycle.id}`)) as unknown as { code: string }[];
+      const range = { from: "2062-09-01", to: "2062-09-30" };
+      const found = async (q: string) => (await listWaivers(manager, { range, q })).items.map((w) => w.id);
+      for (const q of [
+        person!.name, `0${person!.phone.slice(4)}`, "staff mis", "ZEBRA", "50%", held!.code.toLowerCase().replace(/[^a-z0-9]/g, " "),
+      ]) {
+        expect(await found(q), q).toEqual([id]);
+      }
+      expect(await found("giraffe")).toEqual([]);
+      expect((await waiversByOperator(manager, { range, reason: "illness" })).length).toBe(0);
+      expect((await waiversByOperator(manager, { range, reason: "staff_mistake" })).length).toBe(1);
+    });
+
+    it("counts and reaches every waiver past 500", async () => {
+      const { operatorId } = await owing([]);
+      const dates = Array.from({ length: 520 }, (_, i) => addDays("2063-01-01", i));
+      const days = await db
+        .insert(charges)
+        .values(dates.map((date) => ({ type: "daily_balance" as const, operatorId, amountKobo: 100, businessDate: date, dueOn: addDays(date, 1) })))
+        .returning({ id: charges.id });
+      const waivers = await db
+        .insert(balanceWaivers)
+        .values(days.map(() => ({
+          operatorId, reason: "other", note: "Many", fineWaived: false, waivedBy: manager.actor.userId, waivedAt: at("2062-10-10")(),
+        })))
+        .returning({ id: balanceWaivers.id });
+      await db.insert(balanceWaiverLines).values(waivers.map((w, i) => ({ waiverId: w.id, chargeId: days[i]!.id, amountKobo: 100 })));
+
+      expect(await waiverTotals(manager, { operatorId })).toMatchObject({ times: 520, days: 520, waivedKobo: 52_000 });
+      const first = await listWaivers(manager, { operatorId });
+      expect(first).toMatchObject({ total: 520, page: 1 });
+      const seen = new Set<string>();
+      for (let page = 1; page <= first.pages; page += 1) {
+        for (const w of (await listWaivers(manager, { operatorId }, page)).items) seen.add(w.id);
+      }
+      expect(seen.size).toBe(520);
+      // A page past the end shows the last one.
+      expect((await listWaivers(manager, { operatorId }, 999)).page).toBe(first.pages);
+      expect((await listWaivers(manager, { operatorId }, Number.NaN)).page).toBe(1);
+    });
   });
 });

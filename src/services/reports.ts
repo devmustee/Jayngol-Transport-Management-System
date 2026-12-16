@@ -3,6 +3,7 @@ import { db } from "@/db";
 import { EXPENSE_CATEGORY_LABELS, LOAN_STATUS_LABELS, METHOD_LABELS } from "@/lib/format";
 import { requirePermission, type Ctx } from "./context";
 import { operatorWithCode } from "./operator-code";
+import { WAIVER_REASON_LABELS, waivedDays, waivedFigures } from "./waivers";
 
 export type Column = {
   key: string;
@@ -45,7 +46,9 @@ type Report = {
   /** Only reports that can be added up by week or month offer the choice. */
   groupable?: boolean;
   columns: Column[] | ((group: Grouping) => Column[]);
-  query: (range: Range, group: Grouping) => SQL;
+  /** Can be opened for one operator. */
+  perOperator?: boolean;
+  query: (range: Range, group: Grouping, operatorId?: string) => SQL;
 };
 
 const between = (column: SQL, { from, to }: Range) => sql`${column} BETWEEN ${from}::date AND ${to}::date`;
@@ -472,6 +475,57 @@ export const REPORTS = {
       WHERE ${between(sql`d.business_date`, range)}
       ORDER BY d.received_at DESC`,
   },
+  waivers_by_operator: {
+    title: "Waivers by operator",
+    ranged: true,
+    columns: [
+      { key: "name", label: "Operator", kind: "text" },
+      { key: "phone", label: "Phone", kind: "text" },
+      { key: "times", label: "Times", kind: "number", total: true },
+      { key: "days", label: "Days", kind: "number", total: true },
+      { key: "waived", label: "Waived", kind: "naira", total: true },
+      { key: "fines", label: "Late fines waived", kind: "naira", total: true },
+      { key: "last_on", label: "Last waived", kind: "date" },
+    ],
+    // Dates are the day the Manager waived it. Reversed waivers are left out.
+    query: (range) => sql`
+      SELECT ${operatorWithCode} AS name, regexp_replace(o.phone, '^[+]234', '0') AS phone, ${waivedFigures},
+        MAX(d.waived_on) FILTER (WHERE NOT d.reversed)::text AS last_on
+      FROM (${waivedDays({ range })}) d JOIN operators o ON o.id = d.operator_id
+      GROUP BY o.id, o.name, o.phone
+      HAVING bool_or(NOT d.reversed) OR SUM(d.fine) > 0
+      ORDER BY waived DESC, o.name`,
+  },
+  waiver_history: {
+    title: "Waiver history",
+    ranged: true,
+    perOperator: true,
+    columns: [
+      { key: "waived_on", label: "Date waived", kind: "date" },
+      { key: "name", label: "Operator", kind: "text" },
+      { key: "tricycle", label: "Tricycle that day", kind: "text" },
+      { key: "day", label: "Balance day", kind: "date" },
+      { key: "waived", label: "Waived", kind: "naira", total: true },
+      { key: "reversed", label: "Reversed", kind: "naira", total: true },
+      { key: "fine", label: "Late fine waived", kind: "naira", total: true },
+      { key: "reason", label: "Reason", kind: "text", labels: WAIVER_REASON_LABELS },
+      { key: "note", label: "Note", kind: "text" },
+      { key: "waived_by", label: "Waived by", kind: "text" },
+      { key: "status", label: "Status", kind: "text" },
+    ],
+    // A reversed waiver stays listed, in its own column, so it never adds to Waived.
+    query: (range, _group, operatorId) => sql`
+      SELECT d.waived_on::text AS waived_on, ${operatorWithCode} AS name, t.code_number AS tricycle, d.business_date::text AS day,
+        (CASE WHEN d.reversed THEN 0 ELSE d.amount END)::float8 AS waived,
+        (CASE WHEN d.reversed THEN d.amount ELSE 0 END)::float8 AS reversed,
+        d.fine::float8 AS fine, d.reason, d.note, u.name AS waived_by,
+        CASE WHEN d.reversed THEN 'Reversed' ELSE 'In force' END AS status
+      FROM (${waivedDays({ range, operatorId })}) d
+      JOIN operators o ON o.id = d.operator_id
+      JOIN users u ON u.id = d.waived_by
+      LEFT JOIN tricycles t ON t.id = d.tricycle_id
+      ORDER BY d.waived_at DESC, o.name, d.business_date`,
+  },
   cash_closes: {
     title: "Cash close history",
     ranged: true,
@@ -503,19 +557,19 @@ export const REPORTS = {
 export type ReportKey = keyof typeof REPORTS;
 export const isReportKey = (key: string): key is ReportKey => Object.hasOwn(REPORTS, key);
 
-export async function runReport(ctx: Ctx, key: ReportKey, range: Range, requested: Grouping = "day") {
+export async function runReport(ctx: Ctx, key: ReportKey, range: Range, requested: Grouping = "day", operatorId?: string) {
   requirePermission(ctx, "finance.view");
   const report: Report = REPORTS[key];
   const group = report.groupable ? requested : "day";
   const columns = typeof report.columns === "function" ? report.columns(group) : report.columns;
   const title = report.heading ? report.heading(group) : report.title;
-  const rows = (await db.execute(report.query(range, group))) as unknown as Record<string, string | number>[];
+  const rows = (await db.execute(report.query(range, group, operatorId))) as unknown as Record<string, string | number>[];
   const totals = Object.fromEntries(
     columns
       .filter((column) => column.total)
       .map((column) => [column.key, rows.reduce((sum, row) => sum + Number(row[column.key] ?? 0), 0)]),
   );
-  return { title, ranged: report.ranged, groupable: !!report.groupable, group, columns, rows, totals };
+  return { title, ranged: report.ranged, groupable: !!report.groupable, perOperator: !!report.perOperator, group, columns, rows, totals };
 }
 
 /** A spreadsheet runs a cell starting with these as a formula, so names are neutralised. */

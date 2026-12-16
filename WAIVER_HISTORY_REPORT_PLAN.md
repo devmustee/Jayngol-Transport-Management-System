@@ -1,6 +1,6 @@
 # Waivers: History and Report for Every Operator
 
-Status: Plan only, 16 December 2026. Nothing is built yet. Section 7 has four decisions to confirm.
+Status: Built, 16 December 2026, with the four suggested choices in section 7.
 
 ## 1. Goal
 
@@ -65,7 +65,7 @@ Both use the existing report engine, so dates, totals, CSV and Save as PDF come 
 - **In force only.** Reversed waivers are shown but never added up, the same as everywhere else in the app (`effective_waivers`).
 - **Dates mean the day the Manager waived it**, in Lagos time, the same as the This week and This month tiles now. The Annual balance uses the day the balance was for, so the two can differ when an older day is waived later. The report will say which date it uses.
 - **Times** counts waivers. **Days** counts different balance days, so a day waived in two parts counts once.
-- **Late fines** are shown in their own column and never mixed into the balance amount.
+- **Late fines** are shown in their own column and never mixed into the balance amount. A late fine stays waived when its waiver is reversed, so it is still counted.
 - **Whole-fleet days** are included, with the reason No-balance day, and can be left out with the reason filter.
 
 ## 5. Building it
